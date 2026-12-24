@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outlined rounded notebook sheet (open at upper-right for pen nib) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M58,28 L36,28 C32.7,28 30,30.7 30,34 L30,74 C30,77.3 32.7,80 36,80 L70,80 C73.3,80 76,77.3 76,74 L76,50" />
+
+    <!-- Clean horizontal note lines inside safe zone -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M39,41 L56,41 M39,51 L52,51 M39,61 L50,61" />
+
+    <!-- Flowing handwritten signature wave -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="3.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M39,71 C43,66 47,74 52,68 C56,64 60,69 65,64" />
+
+    <!-- Fountain pen body (solid monochrome silhouette, clean gap from sheet) -->
+    <path
+        android:fillColor="#FF000000"
+        android:strokeColor="#FF000000"
+        android:strokeWidth="1.2"
+        android:strokeLineJoin="round"
+        android:pathData="M55,54 L61,40 L76,25 C77.6,23.4 80.2,23.4 81.8,25 L83,26.2 C84.6,27.8 84.6,30.4 83,32 L68,47 L55,54 Z" />
+</vector>
