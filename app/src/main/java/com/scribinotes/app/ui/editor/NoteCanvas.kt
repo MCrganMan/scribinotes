@@ -1,6 +1,8 @@
 package com.scribinotes.app.ui.editor
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,13 +31,18 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,22 +77,28 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.scribinotes.app.data.StrokeGeometry
 import com.scribinotes.app.model.EraserMode
+import com.scribinotes.app.model.LaserPointerMode
 import com.scribinotes.app.model.LassoDrawMode
 import com.scribinotes.app.model.LassoSelectionOutline
 import com.scribinotes.app.model.MathToolType
 import com.scribinotes.app.model.NotePage
+import com.scribinotes.app.model.PageElement
 import com.scribinotes.app.model.PagePhoto
 import com.scribinotes.app.model.PageSticker
+import com.scribinotes.app.model.PageStickyNote
 import com.scribinotes.app.model.PenStyle
+import com.scribinotes.app.model.ScrollDirection
 import com.scribinotes.app.model.SelectedObjectRef
 import com.scribinotes.app.model.SelectedObjectType
 import com.scribinotes.app.model.ShapeType
@@ -100,20 +113,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 const val PAGE_WIDTH = 794f
 const val PAGE_HEIGHT = 1123f
+const val PAGE_GAP = 40f
 
 private const val ZOOM_ENGAGE_DEADZONE = 0.12f
-private const val SWIPE_ENGAGE_PX = 24f
-private const val SWIPE_COMMIT_PX = 120f
+private const val SWIPE_ENGAGE_PX = 18f
+private const val SWIPE_COMMIT_PX = 72f
 private const val HOLD_ADD_THRESHOLD_PX = 100f
 private const val HOLD_ADD_DURATION_MS = 2500L
 private const val HOLD_ADD_TICK_MS = 50L
 private const val HOLD_SNAP_DELAY_MS = 550L
+private const val LASER_FADE_DELAY_MS = 500L
 
 private val TEXT_COLORS = listOf(
     0xFF1F2933L,
@@ -133,9 +147,23 @@ private val TEXT_HIGHLIGHT_COLORS = listOf<Long?>(
     0xFFEDE9FEL
 )
 
+val STICKY_NOTE_COLORS = listOf(
+    0xFFFFF3B0L, // Yellow
+    0xFFFFD6E0L, // Pink
+    0xFFCDEAC0L, // Mint
+    0xFFD6E6F2L, // Sky
+    0xFFEDE9FEL  // Lavender
+)
+
 @Composable
 fun NoteCanvas(
     page: NotePage,
+    prevPage: NotePage? = null,
+    nextPage: NotePage? = null,
+    scrollDirection: ScrollDirection = ScrollDirection.HORIZONTAL,
+    showAdjacentPages: Boolean = false,
+    onCrossToPrevPage: (Offset) -> Unit = {},
+    onCrossToNextPage: (Offset) -> Unit = {},
     scale: Float,
     panOffset: Offset,
     onScaleChange: (Float) -> Unit,
@@ -162,6 +190,12 @@ fun NoteCanvas(
     strokeWidth: Float,
     eraserMode: EraserMode = EraserMode.STROKE,
     eraserSize: Float = 22f,
+    laserPointerMode: LaserPointerMode = LaserPointerMode.DOT,
+    laserColorArgb: Long = 0xFFE53935L,
+    zoomWindowEnabled: Boolean = false,
+    onDismissZoomWindow: () -> Unit = {},
+    onStylusDetected: () -> Unit = {},
+    onLiveCastingChange: (liveStroke: Stroke?, laserPts: List<Offset>, laserAlpha: Float) -> Unit = { _, _, _ -> },
     holdForShapeEnabled: Boolean = true,
     scribbleToEraseEnabled: Boolean = true,
     lassoDrawMode: LassoDrawMode = LassoDrawMode.FREEHAND,
@@ -172,6 +206,8 @@ fun NoteCanvas(
     selectedTextIds: Set<String> = emptySet(),
     selectedStickerIds: Set<String> = emptySet(),
     selectedPhotoIds: Set<String> = emptySet(),
+    selectedStickyNoteIds: Set<String> = emptySet(),
+    selectedElementIds: Set<String> = emptySet(),
     selectedObject: SelectedObjectRef? = null,
     editSelectedTextTick: Int = 0,
     onSelectObject: (SelectedObjectRef?) -> Unit = {},
@@ -199,8 +235,20 @@ fun NoteCanvas(
     onResizePhoto: (String, Float, Float) -> Unit = { _, _, _ -> },
     onRotatePhoto: (String, Float) -> Unit = { _, _ -> },
     onDeletePhoto: (String) -> Unit = {},
+    onUpdateStickyNote: (PageStickyNote) -> Unit = {},
+    onMoveStickyNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onResizeStickyNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onRotateStickyNote: (String, Float) -> Unit = { _, _ -> },
+    onDeleteStickyNote: (String) -> Unit = {},
+    onMoveElement: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onResizeElement: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onRotateElement: (String, Float) -> Unit = { _, _ -> },
+    onDeleteElement: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val pageW = page.pageWidth
+    val pageH = page.pageHeight
+
     var activePoints by remember(page.id) { mutableStateOf<List<StrokePoint>>(emptyList()) }
     var activeSnappedShape by remember(page.id) { mutableStateOf(false) }
     var shapeStart by remember(page.id) { mutableStateOf<StrokePoint?>(null) }
@@ -209,11 +257,39 @@ fun NoteCanvas(
     var tapeEnd by remember(page.id) { mutableStateOf<Offset?>(null) }
     var eraserCursorPagePos by remember(page.id) { mutableStateOf<Offset?>(null) }
 
+    // Laser pointer state (0.5s fade-out on release/inactivity)
+    var laserPoints by remember(page.id) { mutableStateOf<List<Offset>>(emptyList()) }
+    var laserVisible by remember(page.id) { mutableStateOf(false) }
+    var laserFadeJob by remember { mutableStateOf<Job?>(null) }
+    val laserAlpha by animateFloatAsState(
+        targetValue = if (laserVisible) 1f else 0f,
+        animationSpec = tween(durationMillis = if (laserVisible) 60 else 220),
+        label = "laserAlpha"
+    )
+
+    // Adjacent page visibility animation for Goodnotes-style Seamless Page Continuation
+    val adjacentAlpha by animateFloatAsState(
+        targetValue = if (showAdjacentPages) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "adjacentAlpha"
+    )
+
+    // Zoom window target box in page coordinates
+    var zoomWinX by remember(page.id) { mutableFloatStateOf(48f) }
+    var zoomWinY by remember(page.id) { mutableFloatStateOf(180f) }
+    val zoomWinW = (pageW * 0.48f).coerceIn(260f, 420f)
+    val zoomWinH = 140f
+
     var editingText by remember(page.id) { mutableStateOf<TextAnnotation?>(null) }
+    var editingStickyNote by remember(page.id) { mutableStateOf<PageStickyNote?>(null) }
 
     LaunchedEffect(editSelectedTextTick) {
-        if (editSelectedTextTick > 0 && selectedObject?.type == SelectedObjectType.TEXT) {
-            editingText = page.textAnnotations.find { it.id == selectedObject.id }
+        if (editSelectedTextTick > 0 && selectedObject != null) {
+            when (selectedObject.type) {
+                SelectedObjectType.TEXT -> editingText = page.textAnnotations.find { it.id == selectedObject.id }
+                SelectedObjectType.STICKY_NOTE -> editingStickyNote = page.stickyNotes.find { it.id == selectedObject.id }
+                else -> Unit
+            }
         }
     }
 
@@ -234,6 +310,7 @@ fun NoteCanvas(
     val currentWidth by rememberUpdatedState(strokeWidth)
     val currentEraserMode by rememberUpdatedState(eraserMode)
     val currentEraserSize by rememberUpdatedState(eraserSize)
+    val currentLaserMode by rememberUpdatedState(laserPointerMode)
     val currentHoldForShape by rememberUpdatedState(holdForShapeEnabled)
     val currentScribbleToErase by rememberUpdatedState(scribbleToEraseEnabled)
     val currentLassoDrawMode by rememberUpdatedState(lassoDrawMode)
@@ -243,16 +320,60 @@ fun NoteCanvas(
     val currentSelectedTextIds by rememberUpdatedState(selectedTextIds)
     val currentSelectedStickerIds by rememberUpdatedState(selectedStickerIds)
     val currentSelectedPhotoIds by rememberUpdatedState(selectedPhotoIds)
+    val currentSelectedStickyIds by rememberUpdatedState(selectedStickyNoteIds)
+    val currentSelectedElementIds by rememberUpdatedState(selectedElementIds)
     val currentSelectedObject by rememberUpdatedState(selectedObject)
     val currentPage by rememberUpdatedState(page)
+    val currentPrevPage by rememberUpdatedState(prevPage)
+    val currentNextPage by rememberUpdatedState(nextPage)
+    val currentShowAdjacent by rememberUpdatedState(showAdjacentPages)
+    val currentScrollDir by rememberUpdatedState(scrollDirection)
     val currentScale by rememberUpdatedState(scale)
     val currentPan by rememberUpdatedState(panOffset)
     val currentIsSinglePage by rememberUpdatedState(isSinglePageMode)
     val currentIsFirstPage by rememberUpdatedState(isFirstPage)
     val currentIsLastPage by rememberUpdatedState(isLastPage)
+    val currentOnPanChange by rememberUpdatedState(onPanChange)
+    val currentOnScaleChange by rememberUpdatedState(onScaleChange)
+    val currentOnSwipeOffsetChange by rememberUpdatedState(onSwipeOffsetChange)
+    val currentOnSwipePrevPage by rememberUpdatedState(onSwipePrevPage)
+    val currentOnSwipeNextPage by rememberUpdatedState(onSwipeNextPage)
+    val currentOnCrossToPrevPage by rememberUpdatedState(onCrossToPrevPage)
+    val currentOnCrossToNextPage by rememberUpdatedState(onCrossToNextPage)
+    val currentOnHoldAddPageProgress by rememberUpdatedState(onHoldAddPageProgress)
+    val currentOnHoldAddPageTriggered by rememberUpdatedState(onHoldAddPageTriggered)
+    val currentOnScrollInteracted by rememberUpdatedState(onScrollInteracted)
+    val currentOnZoomInteracted by rememberUpdatedState(onZoomInteracted)
 
     val density = LocalDensity.current
     val gestureScope = rememberCoroutineScope()
+
+    val liveStrokeForCasting: Stroke? = if (activePoints.isNotEmpty()) {
+        val isHl = activeTool == ToolType.HIGHLIGHTER
+        val isPcl = activeTool == ToolType.PENCIL
+        Stroke(
+            points = activePoints,
+            colorArgb = selectedColor,
+            strokeWidth = when {
+                isHl -> strokeWidth.coerceAtLeast(12f)
+                isPcl -> (strokeWidth * 0.85f).coerceAtLeast(1.8f)
+                else -> strokeWidth
+            },
+            alpha = when {
+                isHl -> 0.38f
+                isPcl -> 0.78f
+                else -> 1f
+            },
+            isHighlighter = isHl,
+            penStyle = penStyle,
+            isShape = activeSnappedShape,
+            isPencil = isPcl
+        )
+    } else null
+
+    LaunchedEffect(liveStrokeForCasting, laserPoints, laserAlpha) {
+        onLiveCastingChange(liveStrokeForCasting, laserPoints, laserAlpha)
+    }
 
     fun screenToPage(pos: Offset): Offset = Offset(
         x = (pos.x - currentPan.x) / currentScale,
@@ -260,24 +381,83 @@ fun NoteCanvas(
     )
 
     fun isInsidePage(pos: Offset): Boolean =
-        pos.x in 0f..PAGE_WIDTH && pos.y in 0f..PAGE_HEIGHT
+        pos.x in 0f..pageW && pos.y in 0f..pageH
 
     fun clampToPage(pos: Offset): Offset = Offset(
-        x = pos.x.coerceIn(0f, PAGE_WIDTH),
-        y = pos.y.coerceIn(0f, PAGE_HEIGHT)
+        x = pos.x.coerceIn(0f, pageW),
+        y = pos.y.coerceIn(0f, pageH)
     )
+
+    fun scheduleLaserFade() {
+        laserFadeJob?.cancel()
+        laserFadeJob = gestureScope.launch {
+            delay(LASER_FADE_DELAY_MS)
+            laserVisible = false
+            delay(240L)
+            if (!laserVisible) {
+                laserPoints = emptyList()
+            }
+        }
+    }
+
+    // Check if free panning crossed smoothly into prevPage/nextPage during Seamless Continuation.
+    // Returns the shifted pan offset on crossing so the active gesture can update its synchronous localPan.
+    fun checkAdjacentPageCrossing(viewportW: Float, viewportH: Float, candidatePan: Offset): Offset? {
+        if (!currentShowAdjacent) return null
+        val s = currentScale
+        val pw = currentPage.pageWidth
+        val ph = currentPage.pageHeight
+        if (currentScrollDir == ScrollDirection.HORIZONTAL) {
+            val stride = (pw + PAGE_GAP) * s
+            val centerInPageX = (viewportW * 0.5f - candidatePan.x) / s
+            if (centerInPageX < -PAGE_GAP * 0.5f && currentPrevPage != null) {
+                val shifted = Offset(candidatePan.x - stride, candidatePan.y)
+                currentOnCrossToPrevPage(shifted)
+                return shifted
+            } else if (centerInPageX > pw + PAGE_GAP * 0.5f && currentNextPage != null) {
+                val shifted = Offset(candidatePan.x + stride, candidatePan.y)
+                currentOnCrossToNextPage(shifted)
+                return shifted
+            }
+        } else {
+            val stride = (ph + PAGE_GAP) * s
+            val centerInPageY = (viewportH * 0.5f - candidatePan.y) / s
+            if (centerInPageY < -PAGE_GAP * 0.5f && currentPrevPage != null) {
+                val shifted = Offset(candidatePan.x, candidatePan.y - stride)
+                currentOnCrossToPrevPage(shifted)
+                return shifted
+            } else if (centerInPageY > ph + PAGE_GAP * 0.5f && currentNextPage != null) {
+                val shifted = Offset(candidatePan.x, candidatePan.y + stride)
+                currentOnCrossToNextPage(shifted)
+                return shifted
+            }
+        }
+        return null
+    }
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFFE0DDD5))
-            .pointerInput(page.id, allowSingleFingerPanWhenStylusOnly, isSinglePageMode) {
+            .onSizeChanged { viewportSize = it }
+            .pointerInput(allowSingleFingerPanWhenStylusOnly, isSinglePageMode) {
                 awaitEachGesture {
-                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    // requireUnconsumed = true prevents page wiggle when dragging math tools or object handles!
+                    val firstDown = awaitFirstDown(requireUnconsumed = true)
                     onPageFocused()
                     val isStylus = firstDown.type == PointerType.Stylus ||
                         firstDown.type == PointerType.Eraser
-                    val startPagePos = screenToPage(firstDown.position)
+                    val isHardwareEraser = firstDown.type == PointerType.Eraser
+                    if (isStylus) {
+                        onStylusDetected()
+                    }
+                    var localPan = currentPan
+                    val startPagePos = Offset(
+                        x = (firstDown.position.x - localPan.x) / currentScale,
+                        y = (firstDown.position.y - localPan.y) / currentScale
+                    )
 
                     var holdAddJob: Job? = null
                     var holdAddTriggered = false
@@ -287,7 +467,7 @@ fun NoteCanvas(
                     fun cancelHoldAdd() {
                         holdAddJob?.cancel()
                         holdAddJob = null
-                        onHoldAddPageProgress(0f)
+                        currentOnHoldAddPageProgress(0f)
                     }
 
                     fun cancelHoldSnap() {
@@ -295,20 +475,20 @@ fun NoteCanvas(
                         holdSnapJob = null
                     }
 
-                    fun updateHoldAdd(totalDx: Float) {
-                        if (currentIsSinglePage && currentIsLastPage && totalDx < -HOLD_ADD_THRESHOLD_PX) {
+                    fun updateHoldAdd(axisDelta: Float) {
+                        if (currentIsSinglePage && !currentShowAdjacent && currentIsLastPage && axisDelta < -HOLD_ADD_THRESHOLD_PX) {
                             if (holdAddJob == null && !holdAddTriggered) {
                                 holdAddJob = gestureScope.launch {
                                     var elapsed = 0L
                                     while (elapsed < HOLD_ADD_DURATION_MS) {
-                                        onHoldAddPageProgress((elapsed.toFloat() / HOLD_ADD_DURATION_MS).coerceIn(0f, 1f))
+                                        currentOnHoldAddPageProgress((elapsed.toFloat() / HOLD_ADD_DURATION_MS).coerceIn(0f, 1f))
                                         delay(HOLD_ADD_TICK_MS)
                                         elapsed += HOLD_ADD_TICK_MS
                                     }
                                     holdAddTriggered = true
-                                    onHoldAddPageProgress(0f)
-                                    onSwipeOffsetChange(0f)
-                                    onHoldAddPageTriggered()
+                                    currentOnHoldAddPageProgress(0f)
+                                    currentOnSwipeOffsetChange(0f)
+                                    currentOnHoldAddPageTriggered()
                                 }
                             }
                         } else {
@@ -316,33 +496,34 @@ fun NoteCanvas(
                         }
                     }
 
-                    fun applyPageSwipe(totalDx: Float) {
+                    fun applyPageSwipe(axisDelta: Float) {
                         val damped = when {
-                            totalDx < 0f && currentIsLastPage -> totalDx * 0.35f
-                            totalDx > 0f && currentIsFirstPage -> totalDx * 0.35f
-                            else -> totalDx
+                            axisDelta < 0f && currentIsLastPage -> axisDelta * 0.35f
+                            axisDelta > 0f && currentIsFirstPage -> axisDelta * 0.35f
+                            else -> axisDelta
                         }
-                        onSwipeOffsetChange(damped)
-                        onScrollInteracted()
-                        updateHoldAdd(totalDx)
+                        currentOnSwipeOffsetChange(damped)
+                        currentOnScrollInteracted()
+                        updateHoldAdd(axisDelta)
                     }
 
-                    fun finishPageSwipe(totalDx: Float) {
+                    fun finishPageSwipe(axisDelta: Float) {
                         val wasTriggered = holdAddTriggered
                         cancelHoldAdd()
-                        onSwipeOffsetChange(0f)
+                        currentOnSwipeOffsetChange(0f)
                         if (!wasTriggered) {
                             when {
-                                totalDx < -SWIPE_COMMIT_PX && !currentIsLastPage -> onSwipeNextPage()
-                                totalDx > SWIPE_COMMIT_PX && !currentIsFirstPage -> onSwipePrevPage()
+                                axisDelta < -SWIPE_COMMIT_PX && !currentIsLastPage -> currentOnSwipeNextPage()
+                                axisDelta > SWIPE_COMMIT_PX && !currentIsFirstPage -> currentOnSwipePrevPage()
                             }
                         }
                     }
 
+                    // Finger pan/zoom mode (when stylus-only mode is active & user touches with finger)
                     if (currentStylusOnly && !isStylus && allowSingleFingerPanWhenStylusOnly) {
                         var lastPos = firstDown.position
-                        var totalDx = 0f
-                        var totalDy = 0f
+                        var swipeAxis = 0f
+                        var swipeCross = 0f
                         var swipingPage = false
                         var zoomEngaged = false
                         var cumulativeZoom = 1f
@@ -367,136 +548,91 @@ fun NoteCanvas(
                                         zoomEngaged = true
                                         if (swipingPage) {
                                             cancelHoldAdd()
-                                            onSwipeOffsetChange(0f)
+                                            currentOnSwipeOffsetChange(0f)
                                             swipingPage = false
                                         }
                                     }
-
                                     if (zoomEngaged) {
                                         val centroid = event.calculateCentroid(useCurrent = false)
                                         val oldScale = currentScale
                                         val newScale = (oldScale * zoomChange).coerceIn(0.5f, 4f)
                                         val factor = newScale / oldScale
                                         val newPan = if (centroid != Offset.Unspecified) {
-                                            (currentPan - centroid) * factor + centroid + panChange
+                                            (localPan - centroid) * factor + centroid + panChange
                                         } else {
-                                            currentPan + panChange
+                                            localPan + panChange
                                         }
-                                        onScaleChange(newScale)
-                                        onPanChange(newPan)
-                                        onZoomInteracted()
-                                    } else {
-                                        val viewportW = size.width.toFloat()
-                                        val scaledPageW = PAGE_WIDTH * currentScale
-                                        if (currentIsSinglePage && scaledPageW <= viewportW + 4f) {
-                                            totalDx += panChange.x
-                                            totalDy += panChange.y
-                                            if (swipingPage || (abs(totalDx) > abs(totalDy) && abs(totalDx) > SWIPE_ENGAGE_PX)) {
-                                                swipingPage = true
-                                                applyPageSwipe(totalDx)
-                                            } else if (panChange != Offset.Zero) {
-                                                onPanChange(currentPan + panChange)
-                                                onScrollInteracted()
-                                            }
-                                        } else if (currentIsSinglePage) {
-                                            val maxPanX = 0f
-                                            val minPanX = viewportW - scaledPageW
-                                            if (swipingPage) {
-                                                totalDx += panChange.x
-                                                if ((totalDx < 0f && currentPan.x >= maxPanX - 1f && totalDx > -4f) ||
-                                                    (totalDx > 0f && currentPan.x <= minPanX + 1f && totalDx < 4f)
-                                                ) {
-                                                    swipingPage = false
-                                                    cancelHoldAdd()
-                                                    onSwipeOffsetChange(0f)
-                                                    totalDx = 0f
-                                                } else {
-                                                    applyPageSwipe(totalDx)
-                                                }
+                                        localPan = newPan
+                                        currentOnScaleChange(newScale)
+                                        currentOnPanChange(newPan)
+                                        currentOnZoomInteracted()
+                                    } else if (panChange != Offset.Zero) {
+                                        if (currentIsSinglePage && currentShowAdjacent) {
+                                            localPan += panChange
+                                            val crossedPan = checkAdjacentPageCrossing(size.width.toFloat(), size.height.toFloat(), localPan)
+                                            if (crossedPan != null) {
+                                                localPan = crossedPan
                                             } else {
-                                                val nextPanX = currentPan.x + panChange.x
-                                                if (nextPanX < minPanX && abs(panChange.x) >= abs(panChange.y)) {
-                                                    onPanChange(Offset(minPanX, currentPan.y + panChange.y))
-                                                    totalDx += (nextPanX - minPanX)
-                                                    swipingPage = true
-                                                    applyPageSwipe(totalDx)
-                                                } else if (nextPanX > maxPanX && abs(panChange.x) >= abs(panChange.y)) {
-                                                    onPanChange(Offset(maxPanX, currentPan.y + panChange.y))
-                                                    totalDx += (nextPanX - maxPanX)
-                                                    swipingPage = true
-                                                    applyPageSwipe(totalDx)
-                                                } else if (panChange != Offset.Zero) {
-                                                    onPanChange(Offset(nextPanX.coerceIn(minPanX, maxPanX), currentPan.y + panChange.y))
-                                                    onScrollInteracted()
-                                                }
+                                                currentOnPanChange(localPan)
                                             }
-                                        } else if (panChange != Offset.Zero) {
-                                            onPanChange(currentPan + panChange)
-                                            onScrollInteracted()
+                                            currentOnScrollInteracted()
+                                        } else if (currentIsSinglePage && !currentShowAdjacent) {
+                                            val primary = if (currentScrollDir == ScrollDirection.HORIZONTAL) panChange.x else panChange.y
+                                            val cross = if (currentScrollDir == ScrollDirection.HORIZONTAL) panChange.y else panChange.x
+                                            swipeAxis += primary
+                                            swipeCross += cross
+                                            if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
+                                                swipingPage = true
+                                                applyPageSwipe(swipeAxis)
+                                            } else {
+                                                localPan += panChange
+                                                currentOnPanChange(localPan)
+                                                currentOnScrollInteracted()
+                                            }
+                                        } else {
+                                            localPan += panChange
+                                            currentOnPanChange(localPan)
+                                            currentOnScrollInteracted()
                                         }
                                     }
                                     pressed.forEach { it.consume() }
                                 } else if (!hadMultiTouch) {
                                     val delta = pressed.first().position - lastPos
                                     lastPos = pressed.first().position
-                                    val viewportW = size.width.toFloat()
-                                    val scaledPageW = PAGE_WIDTH * currentScale
-
-                                    if (currentIsSinglePage && scaledPageW <= viewportW + 4f) {
-                                        totalDx += delta.x
-                                        totalDy += delta.y
-                                        if (swipingPage || (abs(totalDx) > abs(totalDy) && abs(totalDx) > SWIPE_ENGAGE_PX)) {
-                                            swipingPage = true
-                                            applyPageSwipe(totalDx)
-                                        } else if (delta != Offset.Zero) {
-                                            onPanChange(currentPan + delta)
-                                            onScrollInteracted()
-                                        }
-                                    } else if (currentIsSinglePage) {
-                                        val maxPanX = 0f
-                                        val minPanX = viewportW - scaledPageW
-                                        if (swipingPage) {
-                                            totalDx += delta.x
-                                            if ((totalDx < 0f && currentPan.x >= maxPanX - 1f && totalDx > -4f) ||
-                                                (totalDx > 0f && currentPan.x <= minPanX + 1f && totalDx < 4f)
-                                            ) {
-                                                swipingPage = false
-                                                cancelHoldAdd()
-                                                onSwipeOffsetChange(0f)
-                                                totalDx = 0f
+                                    if (currentIsSinglePage && currentShowAdjacent) {
+                                        if (delta != Offset.Zero) {
+                                            localPan += delta
+                                            val crossedPan = checkAdjacentPageCrossing(size.width.toFloat(), size.height.toFloat(), localPan)
+                                            if (crossedPan != null) {
+                                                localPan = crossedPan
                                             } else {
-                                                applyPageSwipe(totalDx)
+                                                currentOnPanChange(localPan)
                                             }
-                                        } else {
-                                            val nextPanX = currentPan.x + delta.x
-                                            if (nextPanX < minPanX && abs(delta.x) >= abs(delta.y)) {
-                                                onPanChange(Offset(minPanX, currentPan.y + delta.y))
-                                                totalDx += (nextPanX - minPanX)
-                                                swipingPage = true
-                                                applyPageSwipe(totalDx)
-                                            } else if (nextPanX > maxPanX && abs(delta.x) >= abs(delta.y)) {
-                                                onPanChange(Offset(maxPanX, currentPan.y + delta.y))
-                                                totalDx += (nextPanX - maxPanX)
-                                                swipingPage = true
-                                                applyPageSwipe(totalDx)
-                                            } else if (delta != Offset.Zero) {
-                                                onPanChange(Offset(nextPanX.coerceIn(minPanX, maxPanX), currentPan.y + delta.y))
-                                                onScrollInteracted()
-                                            }
+                                            currentOnScrollInteracted()
+                                        }
+                                    } else if (currentIsSinglePage && !currentShowAdjacent) {
+                                        val primary = if (currentScrollDir == ScrollDirection.HORIZONTAL) delta.x else delta.y
+                                        val cross = if (currentScrollDir == ScrollDirection.HORIZONTAL) delta.y else delta.x
+                                        swipeAxis += primary
+                                        swipeCross += cross
+                                        if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
+                                            swipingPage = true
+                                            applyPageSwipe(swipeAxis)
+                                        } else if (delta != Offset.Zero) {
+                                            localPan += delta
+                                            currentOnPanChange(localPan)
+                                            currentOnScrollInteracted()
                                         }
                                     } else if (delta != Offset.Zero) {
-                                        onPanChange(currentPan + delta)
-                                        onScrollInteracted()
+                                        localPan += delta
+                                        currentOnPanChange(localPan)
+                                        currentOnScrollInteracted()
                                     }
                                     pressed.first().consume()
                                 }
                             }
                         } finally {
-                            if (swipingPage) {
-                                finishPageSwipe(totalDx)
-                            } else {
-                                cancelHoldAdd()
-                            }
+                            if (swipingPage) finishPageSwipe(swipeAxis) else cancelHoldAdd()
                         }
                         return@awaitEachGesture
                     }
@@ -505,7 +641,7 @@ fun NoteCanvas(
                         return@awaitEachGesture
                     }
 
-                    val tool = currentTool
+                    val tool = if (isHardwareEraser) ToolType.ERASER else currentTool
                     val isAutoShapeTool = tool == ToolType.SHAPE && currentShapeType == ShapeType.AUTO
 
                     if ((tool == ToolType.PEN || tool == ToolType.PENCIL || tool == ToolType.HIGHLIGHTER ||
@@ -523,7 +659,6 @@ fun NoteCanvas(
                     val localPoints = mutableListOf<StrokePoint>()
                     activeSnappedShape = false
 
-                    // Math tool direct edge-snap state
                     var lockedMathEdge = -1
                     var snappingToMath = false
                     fun maybeSnapToMathTool(pt: Offset, pressure: Float): StrokePoint {
@@ -544,8 +679,8 @@ fun NoteCanvas(
                             lockedMathEdge = snapped.second
                             snappingToMath = true
                             snapped.first.copy(
-                                x = snapped.first.x.coerceIn(0f, PAGE_WIDTH),
-                                y = snapped.first.y.coerceIn(0f, PAGE_HEIGHT),
+                                x = snapped.first.x.coerceIn(0f, pageW),
+                                y = snapped.first.y.coerceIn(0f, pageH),
                                 pressure = pressure
                             )
                         } else {
@@ -579,6 +714,11 @@ fun NoteCanvas(
                             localPoints.add(firstPt)
                             activePoints = localPoints.toList()
                         }
+                        ToolType.LASER -> {
+                            laserFadeJob?.cancel()
+                            laserVisible = true
+                            laserPoints = listOf(startPagePos)
+                        }
                         ToolType.SHAPE -> {
                             if (isAutoShapeTool) {
                                 localPoints.add(StrokePoint(startPagePos.x, startPagePos.y, 1f))
@@ -602,8 +742,11 @@ fun NoteCanvas(
                             val selectedTexts = currentPage.textAnnotations.filter { it.id in currentSelectedTextIds }
                             val selectedStickers = currentPage.stickers.filter { it.id in currentSelectedStickerIds }
                             val selectedPhotos = currentPage.photos.filter { it.id in currentSelectedPhotoIds }
+                            val selectedStickyNotes = currentPage.stickyNotes.filter { it.id in currentSelectedStickyIds }
+                            val selectedElements = currentPage.elements.filter { it.id in currentSelectedElementIds }
                             val hasAnySelected = selected.isNotEmpty() || selectedTexts.isNotEmpty() ||
-                                selectedStickers.isNotEmpty() || selectedPhotos.isNotEmpty()
+                                selectedStickers.isNotEmpty() || selectedPhotos.isNotEmpty() ||
+                                selectedStickyNotes.isNotEmpty() || selectedElements.isNotEmpty()
                             val bbox = StrokeGeometry.boundingBox(selected)
                             val insidePolygon = currentSelectedLassoOutline.size >= 3 &&
                                 StrokeGeometry.isPointInPolygon(startPagePos.x, startPagePos.y, currentSelectedLassoOutline)
@@ -611,6 +754,14 @@ fun NoteCanvas(
                                 startPagePos.x in (bbox[0] - 18f)..(bbox[2] + 18f) &&
                                 startPagePos.y in (bbox[1] - 18f)..(bbox[3] + 18f)
                             val insidePhoto = selectedPhotos.any {
+                                startPagePos.x in (it.x - 12f)..(it.x + it.width + 12f) &&
+                                    startPagePos.y in (it.y - 12f)..(it.y + it.height + 12f)
+                            }
+                            val insideSticky = selectedStickyNotes.any {
+                                startPagePos.x in (it.x - 12f)..(it.x + it.width + 12f) &&
+                                    startPagePos.y in (it.y - 12f)..(it.y + it.height + 12f)
+                            }
+                            val insideElement = selectedElements.any {
                                 startPagePos.x in (it.x - 12f)..(it.x + it.width + 12f) &&
                                     startPagePos.y in (it.y - 12f)..(it.y + it.height + 12f)
                             }
@@ -622,7 +773,7 @@ fun NoteCanvas(
                                 startPagePos.x in (it.x - 16f)..(it.x + 180f) &&
                                     startPagePos.y in (it.y - 16f)..(it.y + 64f)
                             }
-                            if (hasAnySelected && (insidePolygon || insideBox || insidePhoto || insideSticker || insideText)) {
+                            if (hasAnySelected && (insidePolygon || insideBox || insidePhoto || insideSticky || insideElement || insideSticker || insideText)) {
                                 movingLasso = true
                                 lastLassoPagePos = startPagePos
                                 onSnapshotBeforeLassoMove()
@@ -638,8 +789,8 @@ fun NoteCanvas(
                     var multiTouch = false
                     var zoomEngaged = false
                     var cumulativeZoom = 1f
-                    var swipeDx = 0f
-                    var swipeDy = 0f
+                    var swipeAxis = 0f
+                    var swipeCross = 0f
                     var swipingPage = false
                     var textLastPos = firstDown.position
                     var textDragDist = 0f
@@ -671,72 +822,52 @@ fun NoteCanvas(
                                     zoomEngaged = true
                                     if (swipingPage) {
                                         cancelHoldAdd()
-                                        onSwipeOffsetChange(0f)
+                                        currentOnSwipeOffsetChange(0f)
                                         swipingPage = false
                                     }
                                 }
-
                                 if (zoomEngaged) {
                                     val centroid = event.calculateCentroid(useCurrent = false)
                                     val oldScale = currentScale
                                     val newScale = (oldScale * zoomChange).coerceIn(0.5f, 4f)
                                     val factor = newScale / oldScale
                                     val newPan = if (centroid != Offset.Unspecified) {
-                                        (currentPan - centroid) * factor + centroid + panChange
+                                        (localPan - centroid) * factor + centroid + panChange
                                     } else {
-                                        currentPan + panChange
+                                        localPan + panChange
                                     }
-                                    onScaleChange(newScale)
-                                    onPanChange(newPan)
-                                    onZoomInteracted()
-                                } else {
-                                    val viewportW = size.width.toFloat()
-                                    val scaledPageW = PAGE_WIDTH * currentScale
-                                    if (currentIsSinglePage && scaledPageW <= viewportW + 4f) {
-                                        swipeDx += panChange.x
-                                        swipeDy += panChange.y
-                                        if (swipingPage || (abs(swipeDx) > abs(swipeDy) && abs(swipeDx) > SWIPE_ENGAGE_PX)) {
-                                            swipingPage = true
-                                            applyPageSwipe(swipeDx)
-                                        } else if (panChange != Offset.Zero) {
-                                            onPanChange(currentPan + panChange)
-                                            onScrollInteracted()
-                                        }
-                                    } else if (currentIsSinglePage) {
-                                        val maxPanX = 0f
-                                        val minPanX = viewportW - scaledPageW
-                                        if (swipingPage) {
-                                            swipeDx += panChange.x
-                                            if ((swipeDx < 0f && currentPan.x >= maxPanX - 1f && swipeDx > -4f) ||
-                                                (swipeDx > 0f && currentPan.x <= minPanX + 1f && swipeDx < 4f)
-                                            ) {
-                                                swipingPage = false
-                                                cancelHoldAdd()
-                                                onSwipeOffsetChange(0f)
-                                                swipeDx = 0f
-                                            } else {
-                                                applyPageSwipe(swipeDx)
-                                            }
+                                    localPan = newPan
+                                    currentOnScaleChange(newScale)
+                                    currentOnPanChange(newPan)
+                                    currentOnZoomInteracted()
+                                } else if (panChange != Offset.Zero) {
+                                    if (currentIsSinglePage && currentShowAdjacent) {
+                                        // Free 2D scrolling with seamless crossing
+                                        localPan += panChange
+                                        val crossedPan = checkAdjacentPageCrossing(size.width.toFloat(), size.height.toFloat(), localPan)
+                                        if (crossedPan != null) {
+                                            localPan = crossedPan
                                         } else {
-                                            val nextPanX = currentPan.x + panChange.x
-                                            if (nextPanX < minPanX && abs(panChange.x) >= abs(panChange.y)) {
-                                                onPanChange(Offset(minPanX, currentPan.y + panChange.y))
-                                                swipeDx += (nextPanX - minPanX)
-                                                swipingPage = true
-                                                applyPageSwipe(swipeDx)
-                                            } else if (nextPanX > maxPanX && abs(panChange.x) >= abs(panChange.y)) {
-                                                onPanChange(Offset(maxPanX, currentPan.y + panChange.y))
-                                                swipeDx += (nextPanX - maxPanX)
-                                                swipingPage = true
-                                                applyPageSwipe(swipeDx)
-                                            } else if (panChange != Offset.Zero) {
-                                                onPanChange(Offset(nextPanX.coerceIn(minPanX, maxPanX), currentPan.y + panChange.y))
-                                                onScrollInteracted()
-                                            }
+                                            currentOnPanChange(localPan)
                                         }
-                                    } else if (panChange != Offset.Zero) {
-                                        onPanChange(currentPan + panChange)
-                                        onScrollInteracted()
+                                        currentOnScrollInteracted()
+                                    } else if (currentIsSinglePage && !currentShowAdjacent) {
+                                        val primary = if (currentScrollDir == ScrollDirection.HORIZONTAL) panChange.x else panChange.y
+                                        val cross = if (currentScrollDir == ScrollDirection.HORIZONTAL) panChange.y else panChange.x
+                                        swipeAxis += primary
+                                        swipeCross += cross
+                                        if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
+                                            swipingPage = true
+                                            applyPageSwipe(swipeAxis)
+                                        } else {
+                                            localPan += panChange
+                                            currentOnPanChange(localPan)
+                                            currentOnScrollInteracted()
+                                        }
+                                    } else {
+                                        localPan += panChange
+                                        currentOnPanChange(localPan)
+                                        currentOnScrollInteracted()
                                     }
                                 }
                                 pressed.forEach { it.consume() }
@@ -767,6 +898,16 @@ fun NoteCanvas(
                                         }
                                     }
                                 }
+                                ToolType.LASER -> {
+                                    laserFadeJob?.cancel()
+                                    laserVisible = true
+                                    laserPoints = if (currentLaserMode == LaserPointerMode.DOT) {
+                                        listOf(pagePos)
+                                    } else {
+                                        (laserPoints + pagePos).takeLast(160)
+                                    }
+                                    scheduleLaserFade()
+                                }
                                 ToolType.SHAPE -> {
                                     if (isAutoShapeTool) {
                                         val last = localPoints.lastOrNull()
@@ -779,9 +920,7 @@ fun NoteCanvas(
                                         shapeEnd = StrokePoint(clampedPos.x, clampedPos.y, 1f)
                                     }
                                 }
-                                ToolType.TAPE -> {
-                                    tapeEnd = clampedPos
-                                }
+                                ToolType.TAPE -> tapeEnd = clampedPos
                                 ToolType.ERASER -> {
                                     eraserCursorPagePos = pagePos
                                     onEraseAt(pagePos.x, pagePos.y)
@@ -807,49 +946,38 @@ fun NoteCanvas(
                                     }
                                 }
                                 ToolType.TEXT -> {
-                                    // Single-finger drag pans (or swipes pages in single-page mode)
                                     val delta = change.position - textLastPos
                                     textLastPos = change.position
                                     textDragDist += hypot(delta.x, delta.y)
                                     if (textDragDist >= 10f) {
-                                        val viewportW = size.width.toFloat()
-                                        val scaledPageW = PAGE_WIDTH * currentScale
-                                        if (currentIsSinglePage && scaledPageW <= viewportW + 4f) {
-                                            swipeDx += delta.x
-                                            swipeDy += delta.y
-                                            if (swipingPage || (abs(swipeDx) > abs(swipeDy) && abs(swipeDx) > SWIPE_ENGAGE_PX)) {
-                                                swipingPage = true
-                                                applyPageSwipe(swipeDx)
-                                            } else if (delta != Offset.Zero) {
-                                                onPanChange(currentPan + delta)
-                                                onScrollInteracted()
-                                            }
-                                        } else if (currentIsSinglePage) {
-                                            val maxPanX = 0f
-                                            val minPanX = viewportW - scaledPageW
-                                            if (swipingPage) {
-                                                swipeDx += delta.x
-                                                applyPageSwipe(swipeDx)
-                                            } else {
-                                                val nextPanX = currentPan.x + delta.x
-                                                if (nextPanX < minPanX && abs(delta.x) >= abs(delta.y)) {
-                                                    onPanChange(Offset(minPanX, currentPan.y + delta.y))
-                                                    swipeDx += (nextPanX - minPanX)
-                                                    swipingPage = true
-                                                    applyPageSwipe(swipeDx)
-                                                } else if (nextPanX > maxPanX && abs(delta.x) >= abs(delta.y)) {
-                                                    onPanChange(Offset(maxPanX, currentPan.y + delta.y))
-                                                    swipeDx += (nextPanX - maxPanX)
-                                                    swipingPage = true
-                                                    applyPageSwipe(swipeDx)
-                                                } else if (delta != Offset.Zero) {
-                                                    onPanChange(Offset(nextPanX.coerceIn(minPanX, maxPanX), currentPan.y + delta.y))
-                                                    onScrollInteracted()
+                                        if (currentIsSinglePage && currentShowAdjacent) {
+                                            if (delta != Offset.Zero) {
+                                                localPan += delta
+                                                val crossedPan = checkAdjacentPageCrossing(size.width.toFloat(), size.height.toFloat(), localPan)
+                                                if (crossedPan != null) {
+                                                    localPan = crossedPan
+                                                } else {
+                                                    currentOnPanChange(localPan)
                                                 }
+                                                currentOnScrollInteracted()
+                                            }
+                                        } else if (currentIsSinglePage && !currentShowAdjacent) {
+                                            val primary = if (currentScrollDir == ScrollDirection.HORIZONTAL) delta.x else delta.y
+                                            val cross = if (currentScrollDir == ScrollDirection.HORIZONTAL) delta.y else delta.x
+                                            swipeAxis += primary
+                                            swipeCross += cross
+                                            if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
+                                                swipingPage = true
+                                                applyPageSwipe(swipeAxis)
+                                            } else if (delta != Offset.Zero) {
+                                                localPan += delta
+                                                currentOnPanChange(localPan)
+                                                currentOnScrollInteracted()
                                             }
                                         } else if (delta != Offset.Zero) {
-                                            onPanChange(currentPan + delta)
-                                            onScrollInteracted()
+                                            localPan += delta
+                                            currentOnPanChange(localPan)
+                                            currentOnScrollInteracted()
                                         }
                                     }
                                 }
@@ -859,8 +987,11 @@ fun NoteCanvas(
                     } finally {
                         eraserCursorPagePos = null
                         cancelHoldSnap()
+                        if (tool == ToolType.LASER) {
+                            scheduleLaserFade()
+                        }
                         if (swipingPage) {
-                            finishPageSwipe(swipeDx)
+                            finishPageSwipe(swipeAxis)
                         } else {
                             cancelHoldAdd()
                         }
@@ -875,9 +1006,7 @@ fun NoteCanvas(
                                     ) {
                                         val bounds = StrokeGeometry.pointsBounds(localPoints)
                                         if (bounds != null) onScribbleErase(bounds) else false
-                                    } else {
-                                        false
-                                    }
+                                    } else false
                                     if (!didErase) {
                                         val isPencilTool = tool == ToolType.PENCIL
                                         onAddStroke(
@@ -904,9 +1033,7 @@ fun NoteCanvas(
                                     ) {
                                         val bounds = StrokeGeometry.pointsBounds(localPoints)
                                         if (bounds != null) onScribbleErase(bounds) else false
-                                    } else {
-                                        false
-                                    }
+                                    } else false
                                     if (!didErase) {
                                         onAddStroke(
                                             Stroke(
@@ -928,23 +1055,16 @@ fun NoteCanvas(
                                 val ts = tapeStart
                                 val te = tapeEnd
                                 if (ts != null && te != null) {
-                                    val dragDist = hypot(te.x - ts.x, te.y - ts.y)
-                                    if (dragDist < 14f) {
+                                    if (hypot(te.x - ts.x, te.y - ts.y) < 14f) {
                                         val hit = currentPage.tapeStrips.lastOrNull {
                                             StrokeGeometry.isTapeHit(it, ts.x, ts.y, extraRadius = 10f)
                                         }
-                                        if (hit != null) {
-                                            onToggleTapeReveal(hit.id)
-                                        }
+                                        if (hit != null) onToggleTapeReveal(hit.id)
                                     } else {
                                         onAddTapeStrip(
                                             TapeStrip(
-                                                startX = ts.x,
-                                                startY = ts.y,
-                                                endX = te.x,
-                                                endY = te.y,
-                                                thickness = 26f,
-                                                colorArgb = currentTapeColor
+                                                startX = ts.x, startY = ts.y, endX = te.x, endY = te.y,
+                                                thickness = 26f, colorArgb = currentTapeColor
                                             )
                                         )
                                     }
@@ -956,19 +1076,11 @@ fun NoteCanvas(
                                 if (isAutoShapeTool) {
                                     if (localPoints.size >= 2) {
                                         val snapped = StrokeGeometry.recognizeAndSnapShape(localPoints)
-                                            ?: listOf(
-                                                localPoints.first().copy(pressure = 1f),
-                                                localPoints.last().copy(pressure = 1f)
-                                            )
+                                            ?: listOf(localPoints.first().copy(pressure = 1f), localPoints.last().copy(pressure = 1f))
                                         onAddStroke(
                                             Stroke(
-                                                points = snapped,
-                                                colorArgb = currentColor,
-                                                strokeWidth = currentWidth,
-                                                alpha = 1f,
-                                                isHighlighter = false,
-                                                penStyle = PenStyle.BALLPOINT,
-                                                isShape = true
+                                                points = snapped, colorArgb = currentColor,
+                                                strokeWidth = currentWidth, alpha = 1f, isShape = true
                                             )
                                         )
                                     }
@@ -978,16 +1090,11 @@ fun NoteCanvas(
                                     val start = shapeStart
                                     val end = shapeEnd
                                     if (start != null && end != null) {
-                                        val pts = StrokeGeometry.generateShapePoints(currentShapeType, start, end)
                                         onAddStroke(
                                             Stroke(
-                                                points = pts,
-                                                colorArgb = currentColor,
-                                                strokeWidth = currentWidth,
-                                                alpha = 1f,
-                                                isHighlighter = false,
-                                                penStyle = PenStyle.BALLPOINT,
-                                                isShape = true
+                                                points = StrokeGeometry.generateShapePoints(currentShapeType, start, end),
+                                                colorArgb = currentColor, strokeWidth = currentWidth,
+                                                alpha = 1f, isShape = true
                                             )
                                         )
                                     }
@@ -1005,15 +1112,15 @@ fun NoteCanvas(
                             ToolType.TEXT -> {
                                 if (!swipingPage && textDragDist < 14f && isInsidePage(startPagePos)) {
                                     editingText = TextAnnotation(
-                                        x = startPagePos.x.coerceIn(16f, PAGE_WIDTH - 120f),
-                                        y = startPagePos.y.coerceIn(16f, PAGE_HEIGHT - 60f),
+                                        x = startPagePos.x.coerceIn(16f, pageW - 120f),
+                                        y = startPagePos.y.coerceIn(16f, pageH - 60f),
                                         text = "",
                                         colorArgb = currentColor,
                                         fontSizeSp = 16f
                                     )
                                 }
                             }
-                            ToolType.ERASER -> Unit
+                            ToolType.ERASER, ToolType.LASER -> Unit
                         }
                     }
                 }
@@ -1024,64 +1131,59 @@ fun NoteCanvas(
                 translate(left = panOffset.x, top = panOffset.y)
                 scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
             }) {
+                // Goodnotes-style adjacent pages rendered seamlessly on the same canvas when zoomed >100% (>120% tablet)
+                if (adjacentAlpha > 0.01f) {
+                    val prevOrigin = if (scrollDirection == ScrollDirection.HORIZONTAL) {
+                        Offset(-( (prevPage?.pageWidth ?: pageW) + PAGE_GAP), 0f)
+                    } else {
+                        Offset(0f, -((prevPage?.pageHeight ?: pageH) + PAGE_GAP))
+                    }
+                    val nextOrigin = if (scrollDirection == ScrollDirection.HORIZONTAL) {
+                        Offset(pageW + PAGE_GAP, 0f)
+                    } else {
+                        Offset(0f, pageH + PAGE_GAP)
+                    }
+                    prevPage?.let { p ->
+                        drawAdjacentPageStatic(p, prevOrigin, adjacentAlpha)
+                    }
+                    nextPage?.let { n ->
+                        drawAdjacentPageStatic(n, nextOrigin, adjacentAlpha)
+                    }
+                }
+
+                // Current page shadow
                 drawRect(
                     color = Color.Black.copy(alpha = 0.14f),
                     topLeft = Offset(6f, 8f),
-                    size = Size(PAGE_WIDTH, PAGE_HEIGHT)
+                    size = Size(pageW, pageH)
                 )
 
-                clipRect(
-                    left = 0f,
-                    top = 0f,
-                    right = PAGE_WIDTH,
-                    bottom = PAGE_HEIGHT
-                ) {
+                clipRect(left = 0f, top = 0f, right = pageW, bottom = pageH) {
                     drawPaperTemplate(
                         template = page.template,
                         theme = page.paperTheme,
-                        pageWidth = PAGE_WIDTH,
-                        pageHeight = PAGE_HEIGHT
+                        pageWidth = pageW,
+                        pageHeight = pageH
                     )
 
                     for (stroke in page.strokes) {
                         drawInkStroke(stroke)
                     }
 
-                    if (activePoints.isNotEmpty()) {
-                        val isHl = activeTool == ToolType.HIGHLIGHTER
-                        val isPcl = activeTool == ToolType.PENCIL
-                        val preview = Stroke(
-                            points = activePoints,
-                            colorArgb = selectedColor,
-                            strokeWidth = when {
-                                isHl -> strokeWidth.coerceAtLeast(12f)
-                                isPcl -> (strokeWidth * 0.85f).coerceAtLeast(1.8f)
-                                else -> strokeWidth
-                            },
-                            alpha = when {
-                                isHl -> 0.38f
-                                isPcl -> 0.78f
-                                else -> 1f
-                            },
-                            isHighlighter = isHl,
-                            penStyle = penStyle,
-                            isShape = activeSnappedShape,
-                            isPencil = isPcl
-                        )
-                        drawInkStroke(preview)
-                    }
+                    liveStrokeForCasting?.let { drawInkStroke(it) }
 
                     val s = shapeStart
                     val e = shapeEnd
                     if (s != null && e != null) {
-                        val preview = Stroke(
-                            points = StrokeGeometry.generateShapePoints(shapeType, s, e),
-                            colorArgb = selectedColor,
-                            strokeWidth = strokeWidth,
-                            alpha = 0.85f,
-                            isShape = true
+                        drawInkStroke(
+                            Stroke(
+                                points = StrokeGeometry.generateShapePoints(shapeType, s, e),
+                                colorArgb = selectedColor,
+                                strokeWidth = strokeWidth,
+                                alpha = 0.85f,
+                                isShape = true
+                            )
                         )
-                        drawInkStroke(preview)
                     }
 
                     for (strip in page.tapeStrips) {
@@ -1093,13 +1195,8 @@ fun NoteCanvas(
                     if (ts != null && te != null && hypot(te.x - ts.x, te.y - ts.y) >= 14f) {
                         drawTapeStrip(
                             TapeStrip(
-                                startX = ts.x,
-                                startY = ts.y,
-                                endX = te.x,
-                                endY = te.y,
-                                thickness = 26f,
-                                colorArgb = tapeColor,
-                                isRevealed = false
+                                startX = ts.x, startY = ts.y, endX = te.x, endY = te.y,
+                                thickness = 26f, colorArgb = tapeColor, isRevealed = false
                             ),
                             isPreview = true
                         )
@@ -1109,9 +1206,7 @@ fun NoteCanvas(
                     if (lassoPolygon.size >= 2) {
                         val path = Path().apply {
                             moveTo(lassoPolygon[0].x, lassoPolygon[0].y)
-                            for (i in 1 until lassoPolygon.size) {
-                                lineTo(lassoPolygon[i].x, lassoPolygon[i].y)
-                            }
+                            for (i in 1 until lassoPolygon.size) lineTo(lassoPolygon[i].x, lassoPolygon[i].y)
                         }
                         drawPath(
                             path = path,
@@ -1123,7 +1218,7 @@ fun NoteCanvas(
                         )
                     }
 
-                    // Finalized selection outline (Freehand polygon OR Square bounding box)
+                    // Finalized lasso selection outline
                     if (selectedStrokeIds.isNotEmpty()) {
                         val useFreehandOutline = lassoDrawMode == LassoDrawMode.FREEHAND &&
                             lassoSelectionOutline == LassoSelectionOutline.FREEHAND &&
@@ -1131,9 +1226,7 @@ fun NoteCanvas(
                         if (useFreehandOutline) {
                             val outlinePath = Path().apply {
                                 moveTo(selectedLassoOutline[0].x, selectedLassoOutline[0].y)
-                                for (i in 1 until selectedLassoOutline.size) {
-                                    lineTo(selectedLassoOutline[i].x, selectedLassoOutline[i].y)
-                                }
+                                for (i in 1 until selectedLassoOutline.size) lineTo(selectedLassoOutline[i].x, selectedLassoOutline[i].y)
                                 close()
                             }
                             drawPath(
@@ -1151,10 +1244,7 @@ fun NoteCanvas(
                                 drawRect(
                                     color = Color(0xFF2B5B84),
                                     topLeft = Offset(bbox[0] - pad, bbox[1] - pad),
-                                    size = Size(
-                                        (bbox[2] - bbox[0]) + pad * 2f,
-                                        (bbox[3] - bbox[1]) + pad * 2f
-                                    ),
+                                    size = Size((bbox[2] - bbox[0]) + pad * 2f, (bbox[3] - bbox[1]) + pad * 2f),
                                     style = ComposeStroke(
                                         width = 2f / scale,
                                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
@@ -1171,11 +1261,7 @@ fun NoteCanvas(
                             EraserMode.PRECISION -> (eraserSize * 0.45f).coerceAtLeast(4f)
                             EraserMode.STROKE, EraserMode.STANDARD -> eraserSize
                         }
-                        drawCircle(
-                            color = Color(0xFFE53935).copy(alpha = 0.14f),
-                            radius = r,
-                            center = erPos
-                        )
+                        drawCircle(Color(0xFFE53935).copy(alpha = 0.14f), r, erPos)
                         drawCircle(
                             color = Color(0xFFE53935).copy(alpha = 0.8f),
                             radius = r,
@@ -1183,12 +1269,64 @@ fun NoteCanvas(
                             style = ComposeStroke(width = 1.8f / scale)
                         )
                     }
+
+                    // Laser pointer glow (disappears 0.5s after lifting/stopping)
+                    if (laserPoints.isNotEmpty() && laserAlpha > 0.01f) {
+                        val lc = Color(laserColorArgb)
+                        if (laserPointerMode == LaserPointerMode.DOT) {
+                            val pt = laserPoints.last()
+                            drawCircle(lc.copy(alpha = 0.28f * laserAlpha), 22f / scale.coerceAtLeast(0.8f), pt)
+                            drawCircle(lc.copy(alpha = 0.88f * laserAlpha), 9.5f / scale.coerceAtLeast(0.8f), pt)
+                            drawCircle(Color.White.copy(alpha = 0.96f * laserAlpha), 4.5f / scale.coerceAtLeast(0.8f), pt)
+                        } else {
+                            val path = Path().apply {
+                                moveTo(laserPoints[0].x, laserPoints[0].y)
+                                for (i in 1 until laserPoints.size) lineTo(laserPoints[i].x, laserPoints[i].y)
+                            }
+                            drawPath(
+                                path,
+                                lc.copy(alpha = 0.28f * laserAlpha),
+                                style = ComposeStroke(width = 16f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                            drawPath(
+                                path,
+                                lc.copy(alpha = 0.92f * laserAlpha),
+                                style = ComposeStroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                            drawPath(
+                                path,
+                                Color.White.copy(alpha = 0.85f * laserAlpha),
+                                style = ComposeStroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                        }
+                    }
+
+                    // Zoom Window target frame on page
+                    if (zoomWindowEnabled) {
+                        drawRoundRect(
+                            color = SELECTION_BLUE.copy(alpha = 0.10f),
+                            topLeft = Offset(zoomWinX, zoomWinY),
+                            size = Size(zoomWinW, zoomWinH),
+                            cornerRadius = CornerRadius(10f, 10f)
+                        )
+                        drawRoundRect(
+                            color = SELECTION_BLUE,
+                            topLeft = Offset(zoomWinX, zoomWinY),
+                            size = Size(zoomWinW, zoomWinH),
+                            cornerRadius = CornerRadius(10f, 10f),
+                            style = ComposeStroke(
+                                width = 2.5f / scale,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
+                            )
+                        )
+                    }
                 }
             }
         }
 
-        val pageWidthDp = with(density) { PAGE_WIDTH.toDp() }
-        val pageHeightDp = with(density) { PAGE_HEIGHT.toDp() }
+        // Page-space overlay for PDF background, Photos, Sticky Notes, Elements, Stickers & Text
+        val pageWidthDp = with(density) { pageW.toDp() }
+        val pageHeightDp = with(density) { pageH.toDp() }
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1203,7 +1341,22 @@ fun NoteCanvas(
                 }
                 .clipToBounds()
         ) {
-            // Photos layer
+            // Imported PDF page background image
+            page.backgroundImagePath?.let { bgPath ->
+                val bgBmp = remember(bgPath) {
+                    runCatching { BitmapFactory.decodeFile(bgPath)?.asImageBitmap() }.getOrNull()
+                }
+                if (bgBmp != null) {
+                    Image(
+                        bitmap = bgBmp,
+                        contentDescription = "Imported page",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+
+            // Photos
             page.photos.forEach { photo ->
                 val bmp = remember(photo.filePath) {
                     runCatching { BitmapFactory.decodeFile(photo.filePath)?.asImageBitmap() }.getOrNull()
@@ -1247,7 +1400,117 @@ fun NoteCanvas(
                 }
             }
 
-            // Stickers layer
+            // Sticky Notes
+            page.stickyNotes.forEach { note ->
+                val isSingleSelected = selectedObject?.type == SelectedObjectType.STICKY_NOTE && selectedObject.id == note.id
+                val isLassoSelected = note.id in selectedStickyNoteIds
+                val wDp = with(density) { note.width.toDp() }
+                val hDp = with(density) { note.height.toDp() }
+
+                SelectableObjectContainer(
+                    objectKey = note.id,
+                    x = note.x,
+                    y = note.y,
+                    rotationDeg = note.rotationDeg,
+                    scale = scale,
+                    isSingleSelected = isSingleSelected,
+                    isLassoSelected = isLassoSelected,
+                    onTap = {
+                        onPageFocused()
+                        if (isSingleSelected) {
+                            editingStickyNote = note
+                        } else {
+                            onSelectObject(SelectedObjectRef(SelectedObjectType.STICKY_NOTE, note.id))
+                        }
+                    },
+                    onMoveCommit = { nx, ny -> onMoveStickyNote(note.id, nx, ny) },
+                    onRotateCommit = { deg -> onRotateStickyNote(note.id, deg) },
+                    onResizeCommit = { factor ->
+                        onResizeStickyNote(
+                            note.id,
+                            (note.width * factor).coerceIn(100f, 520f),
+                            (note.height * factor).coerceIn(80f, 520f)
+                        )
+                    }
+                ) { liveScale ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        shadowElevation = 4.dp,
+                        color = Color(note.colorArgb),
+                        modifier = Modifier.size(width = wDp * liveScale, height = hDp * liveScale)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = note.text.ifBlank { "Tap to edit..." },
+                                color = if (note.text.isBlank()) Color(0xFF52606D) else Color(0xFF1F2933),
+                                fontSize = 14.sp,
+                                fontFamily = GoogleSansFontFamily
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Elements (Callouts, Banners, Arrows, Study Badges)
+            page.elements.forEach { el ->
+                val isSingleSelected = selectedObject?.type == SelectedObjectType.ELEMENT && selectedObject.id == el.id
+                val isLassoSelected = el.id in selectedElementIds
+                val wDp = with(density) { el.width.toDp() }
+                val hDp = with(density) { el.height.toDp() }
+                val tint = Color(el.colorArgb)
+
+                SelectableObjectContainer(
+                    objectKey = el.id,
+                    x = el.x,
+                    y = el.y,
+                    rotationDeg = el.rotationDeg,
+                    scale = scale,
+                    isSingleSelected = isSingleSelected,
+                    isLassoSelected = isLassoSelected,
+                    onTap = {
+                        onPageFocused()
+                        onSelectObject(SelectedObjectRef(SelectedObjectType.ELEMENT, el.id))
+                    },
+                    onMoveCommit = { nx, ny -> onMoveElement(el.id, nx, ny) },
+                    onRotateCommit = { deg -> onRotateElement(el.id, deg) },
+                    onResizeCommit = { factor ->
+                        onResizeElement(
+                            el.id,
+                            (el.width * factor).coerceIn(72f, 640f),
+                            (el.height * factor).coerceIn(48f, 480f)
+                        )
+                    }
+                ) { liveScale ->
+                    val shape = when (el.kind) {
+                        "PILL", "BADGE" -> RoundedCornerShape(50)
+                        "CALLOUT" -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
+                        else -> RoundedCornerShape(14.dp)
+                    }
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(width = wDp * liveScale, height = hDp * liveScale)
+                            .clip(shape)
+                            .background(tint.copy(alpha = 0.16f))
+                            .border(2.2.dp, tint, shape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = el.label,
+                            color = tint,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = (14f * liveScale).coerceIn(10f, 28f).sp,
+                            fontFamily = GoogleSansFontFamily
+                        )
+                    }
+                }
+            }
+
+            // Stickers
             page.stickers.forEach { sticker ->
                 val isSingleSelected = selectedObject?.type == SelectedObjectType.STICKER && selectedObject.id == sticker.id
                 val isLassoSelected = sticker.id in selectedStickerIds
@@ -1278,12 +1541,12 @@ fun NoteCanvas(
                 }
             }
 
-            // Rich text annotations layer (selectable, draggable, rotatable, resizable + bold/italic/highlight)
+            // Rich Text Annotations
             page.textAnnotations.forEach { annotation ->
                 val isSingleSelected = selectedObject?.type == SelectedObjectType.TEXT && selectedObject.id == annotation.id
                 val isLassoSelected = annotation.id in selectedTextIds
                 val maxTextWidthDp = with(density) {
-                    (PAGE_WIDTH - annotation.x - 16f).coerceAtLeast(80f).toDp()
+                    (pageW - annotation.x - 16f).coerceAtLeast(80f).toDp()
                 }
                 val bgColor = annotation.backgroundArgb?.let { Color(it) } ?: Color.Transparent
 
@@ -1319,10 +1582,7 @@ fun NoteCanvas(
                         modifier = Modifier
                             .widthIn(max = maxTextWidthDp)
                             .background(bgColor, RoundedCornerShape(6.dp))
-                            .padding(
-                                horizontal = if (annotation.backgroundArgb != null) 6.dp else 2.dp,
-                                vertical = 2.dp
-                            )
+                            .padding(horizontal = if (annotation.backgroundArgb != null) 6.dp else 2.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -1336,6 +1596,33 @@ fun NoteCanvas(
                 scale = scale,
                 panOffset = panOffset,
                 onDismiss = onDismissMathTool
+            )
+        }
+
+        // Magnified Zoom Window panel docked at bottom
+        if (zoomWindowEnabled) {
+            ZoomWindowPanel(
+                page = page,
+                winX = zoomWinX,
+                winY = zoomWinY,
+                winW = zoomWinW,
+                winH = zoomWinH,
+                selectedColor = selectedColor,
+                strokeWidth = strokeWidth,
+                penStyle = penStyle,
+                isHighlighter = activeTool == ToolType.HIGHLIGHTER,
+                isPencil = activeTool == ToolType.PENCIL,
+                onAddStroke = onAddStroke,
+                onAdvanceLeft = { zoomWinX = (zoomWinX - zoomWinW * 0.45f).coerceIn(0f, (pageW - zoomWinW).coerceAtLeast(0f)) },
+                onAdvanceRight = { zoomWinX = (zoomWinX + zoomWinW * 0.45f).coerceIn(0f, (pageW - zoomWinW).coerceAtLeast(0f)) },
+                onNewLine = {
+                    zoomWinX = 48f
+                    zoomWinY = (zoomWinY + zoomWinH * 0.65f).coerceIn(0f, (pageH - zoomWinH).coerceAtLeast(0f))
+                },
+                onClose = onDismissZoomWindow,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(12.dp)
             )
         }
     }
@@ -1354,6 +1641,181 @@ fun NoteCanvas(
                 editingText = null
             }
         )
+    }
+
+    editingStickyNote?.let { target ->
+        StickyNoteEditDialog(
+            note = target,
+            onDismiss = { editingStickyNote = null },
+            onSave = { updated ->
+                onUpdateStickyNote(updated)
+                editingStickyNote = null
+            },
+            onDelete = {
+                onDeleteStickyNote(target.id)
+                editingStickyNote = null
+            }
+        )
+    }
+}
+
+private fun DrawScope.drawAdjacentPageStatic(
+    page: NotePage,
+    origin: Offset,
+    alpha: Float
+) {
+    withTransform({ translate(origin.x, origin.y) }) {
+        drawRect(
+            color = Color.Black.copy(alpha = 0.10f * alpha),
+            topLeft = Offset(5f, 7f),
+            size = Size(page.pageWidth, page.pageHeight)
+        )
+        clipRect(0f, 0f, page.pageWidth, page.pageHeight) {
+            drawPaperTemplate(page.template, page.paperTheme, page.pageWidth, page.pageHeight)
+            for (stroke in page.strokes) {
+                drawInkStroke(stroke.copy(alpha = stroke.alpha * alpha))
+            }
+            for (strip in page.tapeStrips) {
+                drawTapeStrip(strip)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomWindowPanel(
+    page: NotePage,
+    winX: Float,
+    winY: Float,
+    winW: Float,
+    winH: Float,
+    selectedColor: Long,
+    strokeWidth: Float,
+    penStyle: PenStyle,
+    isHighlighter: Boolean,
+    isPencil: Boolean,
+    onAddStroke: (Stroke) -> Unit,
+    onAdvanceLeft: () -> Unit,
+    onAdvanceRight: () -> Unit,
+    onNewLine: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var localStrokePts by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    var panelSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        shadowElevation = 10.dp,
+        tonalElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(210.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Controls row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    "Zoom Window",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onAdvanceLeft, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Move left", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = onAdvanceRight, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Move right", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(onClick = onNewLine, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardReturn, contentDescription = "New line", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Zoom Window", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            // Magnified writing area
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { panelSize = it }
+                    .pointerInput(winX, winY, winW, winH) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val sx = if (panelSize.width > 0) winW / panelSize.width else 1f
+                            val sy = if (panelSize.height > 0) winH / panelSize.height else 1f
+                            val pts = mutableListOf(
+                                StrokePoint(winX + down.position.x * sx, winY + down.position.y * sy, down.pressure.takeIf { it > 0f } ?: 1f)
+                            )
+                            localStrokePts = pts.toList()
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                pts.add(
+                                    StrokePoint(winX + ch.position.x * sx, winY + ch.position.y * sy, ch.pressure.takeIf { it > 0f } ?: 1f)
+                                )
+                                localStrokePts = pts.toList()
+                                ch.consume()
+                            }
+                            if (pts.isNotEmpty()) {
+                                onAddStroke(
+                                    Stroke(
+                                        points = pts.toList(),
+                                        colorArgb = selectedColor,
+                                        strokeWidth = if (isHighlighter) strokeWidth.coerceAtLeast(12f) else strokeWidth,
+                                        alpha = if (isHighlighter) 0.38f else if (isPencil) 0.78f else 1f,
+                                        isHighlighter = isHighlighter,
+                                        penStyle = penStyle,
+                                        isPencil = isPencil
+                                    )
+                                )
+                            }
+                            localStrokePts = emptyList()
+                        }
+                    }
+            ) {
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
+                val scaleX = size.width / winW
+                val scaleY = size.height / winH
+                clipRect(0f, 0f, size.width, size.height) {
+                    withTransform({
+                        scale(scaleX, scaleY, pivot = Offset.Zero)
+                        translate(-winX, -winY)
+                    }) {
+                        drawPaperTemplate(page.template, page.paperTheme, page.pageWidth, page.pageHeight)
+                        for (stroke in page.strokes) {
+                            drawInkStroke(stroke)
+                        }
+                        if (localStrokePts.isNotEmpty()) {
+                            drawInkStroke(
+                                Stroke(
+                                    points = localStrokePts,
+                                    colorArgb = selectedColor,
+                                    strokeWidth = if (isHighlighter) strokeWidth.coerceAtLeast(12f) else strokeWidth,
+                                    alpha = if (isHighlighter) 0.38f else if (isPencil) 0.78f else 1f,
+                                    isHighlighter = isHighlighter,
+                                    penStyle = penStyle,
+                                    isPencil = isPencil
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1385,18 +1847,11 @@ private fun SelectableObjectContainer(
 
     Box(
         modifier = Modifier
-            .offset {
-                IntOffset(
-                    (x + dragOffset.x).roundToInt(),
-                    (y + dragOffset.y).roundToInt()
-                )
-            }
+            .offset { IntOffset((x + dragOffset.x).roundToInt(), (y + dragOffset.y).roundToInt()) }
             .zIndex(if (isSingleSelected) 20f else if (isLassoSelected) 10f else 1f)
-            .graphicsLayer {
-                rotationZ = liveRotation
-            }
+            .graphicsLayer { rotationZ = liveRotation }
     ) {
-        // Dashed selection frame + content
+        // Object body: consume pointer down immediately so dragging NEVER wiggles the page!
         Box(
             modifier = Modifier
                 .then(
@@ -1411,46 +1866,64 @@ private fun SelectableObjectContainer(
                                 )
                             )
                         }
-                    } else {
-                        Modifier
-                    }
+                    } else Modifier
                 )
                 .padding(6.dp)
                 .pointerInput(objectKey, x, y) {
-                    detectDragGestures(
-                        onDragEnd = {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        var totalDist = 0f
+                        var lastPos = down.position
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            val delta = ch.position - lastPos
+                            lastPos = ch.position
+                            totalDist += hypot(delta.x, delta.y)
+                            if (totalDist > 6f) {
+                                moved = true
+                                dragOffset += delta
+                            }
+                            ch.consume()
+                        }
+                        if (moved) {
                             onMoveCommit(x + dragOffset.x, y + dragOffset.y)
                             dragOffset = Offset.Zero
-                        },
-                        onDragCancel = { dragOffset = Offset.Zero },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragOffset += dragAmount
+                        } else {
+                            onTap()
                         }
-                    )
+                    }
                 }
-                .clickable(onClick = onTap)
         ) {
             content(liveScale)
         }
 
         if (isSingleSelected) {
-            // Top-center rotation handle (vertical blue stem + white circle with blue border)
+            // Top-center rotation handle (consumes down immediately)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .offset(y = (-34).dp)
                     .pointerInput(objectKey, rotationDeg) {
-                        detectDragGestures(
-                            onDragEnd = { onRotateCommit(liveRotation) },
-                            onDragCancel = { liveRotation = rotationDeg },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                // Horizontal drag rotates naturally clockwise/counter-clockwise
-                                liveRotation = (liveRotation + dragAmount.x * 0.55f) % 360f
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var lastPos = down.position
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                val delta = ch.position - lastPos
+                                lastPos = ch.position
+                                liveRotation = (liveRotation + delta.x * 0.55f) % 360f
+                                ch.consume()
                             }
-                        )
+                            onRotateCommit(liveRotation)
+                        }
                     }
             ) {
                 Box(
@@ -1467,30 +1940,35 @@ private fun SelectableObjectContainer(
                 )
             }
 
-            // Bottom-right resize handle (white circle with blue border)
+            // Bottom-right resize handle (consumes down immediately — zero page wiggle!)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .offset(x = 8.dp, y = 8.dp)
-                    .size(16.dp)
+                    .size(18.dp)
                     .clip(CircleShape)
                     .background(Color.White)
                     .border(2.dp, SELECTION_BLUE, CircleShape)
                     .pointerInput(objectKey) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                if (abs(liveScale - 1f) > 0.02f) {
-                                    onResizeCommit(liveScale)
-                                }
-                                liveScale = 1f
-                            },
-                            onDragCancel = { liveScale = 1f },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                val delta = (dragAmount.x + dragAmount.y) * 0.0045f
-                                liveScale = (liveScale + delta).coerceIn(0.35f, 3.0f)
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var lastPos = down.position
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val ch = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!ch.pressed) break
+                                val delta = ch.position - lastPos
+                                lastPos = ch.position
+                                val factorDelta = (delta.x + delta.y) * 0.0045f
+                                liveScale = (liveScale + factorDelta).coerceIn(0.35f, 3.0f)
+                                ch.consume()
                             }
-                        )
+                            if (abs(liveScale - 1f) > 0.02f) {
+                                onResizeCommit(liveScale)
+                            }
+                            liveScale = 1f
+                        }
                     }
             )
         }
@@ -1504,27 +1982,18 @@ private fun DrawScope.drawTapeStrip(strip: TapeStrip, isPreview: Boolean = false
     if (strip.isRevealed) {
         drawLine(
             color = baseColor.copy(alpha = 0.25f),
-            start = start,
-            end = end,
-            strokeWidth = strip.thickness,
-            cap = StrokeCap.Butt,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
+            start = start, end = end, strokeWidth = strip.thickness,
+            cap = StrokeCap.Butt, pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f))
         )
     } else {
         drawLine(
             color = baseColor.copy(alpha = if (isPreview) 0.72f else 0.96f),
-            start = start,
-            end = end,
-            strokeWidth = strip.thickness,
-            cap = StrokeCap.Butt
+            start = start, end = end, strokeWidth = strip.thickness, cap = StrokeCap.Butt
         )
         drawLine(
             color = Color.White.copy(alpha = 0.42f),
-            start = start,
-            end = end,
-            strokeWidth = 2f,
-            cap = StrokeCap.Butt,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
+            start = start, end = end, strokeWidth = 2f,
+            cap = StrokeCap.Butt, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f))
         )
     }
 }
@@ -1532,7 +2001,6 @@ private fun DrawScope.drawTapeStrip(strip: TapeStrip, isPreview: Boolean = false
 private fun DrawScope.drawInkStroke(stroke: Stroke) {
     val pts = stroke.points
     if (pts.isEmpty()) return
-
     val color = Color(stroke.colorArgb).copy(alpha = stroke.alpha.coerceIn(0f, 1f))
     val avgPressure = pts.map { it.pressure }.average().toFloat().coerceIn(0.4f, 1.4f)
     val effectiveWidth = when {
@@ -1542,34 +2010,23 @@ private fun DrawScope.drawInkStroke(stroke: Stroke) {
         stroke.penStyle == PenStyle.BRUSH -> stroke.strokeWidth * (0.6f + 0.9f * avgPressure)
         else -> stroke.strokeWidth
     }
-
     if (pts.size == 1) {
-        drawCircle(
-            color = color,
-            radius = effectiveWidth * 0.5f,
-            center = Offset(pts[0].x, pts[0].y)
-        )
+        drawCircle(color = color, radius = effectiveWidth * 0.5f, center = Offset(pts[0].x, pts[0].y))
         return
     }
-
     val path = Path().apply {
         moveTo(pts[0].x, pts[0].y)
         if (stroke.isShape) {
-            for (i in 1 until pts.size) {
-                lineTo(pts[i].x, pts[i].y)
-            }
+            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
         } else {
             for (i in 1 until pts.size) {
                 val prev = pts[i - 1]
                 val curr = pts[i]
-                val mx = (prev.x + curr.x) * 0.5f
-                val my = (prev.y + curr.y) * 0.5f
-                quadraticTo(prev.x, prev.y, mx, my)
+                quadraticTo(prev.x, prev.y, (prev.x + curr.x) * 0.5f, (prev.y + curr.y) * 0.5f)
             }
             lineTo(pts.last().x, pts.last().y)
         }
     }
-
     if (stroke.isPencil) {
         drawPath(
             path = path,
@@ -1581,7 +2038,6 @@ private fun DrawScope.drawInkStroke(stroke: Stroke) {
             )
         )
     }
-
     drawPath(
         path = path,
         color = color,
@@ -1590,6 +2046,58 @@ private fun DrawScope.drawInkStroke(stroke: Stroke) {
             cap = if (stroke.isHighlighter) StrokeCap.Square else StrokeCap.Round,
             join = if (stroke.isShape) StrokeJoin.Miter else StrokeJoin.Round
         )
+    )
+}
+
+@Composable
+private fun StickyNoteEditDialog(
+    note: PageStickyNote,
+    onDismiss: () -> Unit,
+    onSave: (PageStickyNote) -> Unit,
+    onDelete: () -> Unit
+) {
+    var text by remember(note.id) { mutableStateOf(note.text) }
+    var colorArgb by remember(note.id) { mutableStateOf(note.colorArgb) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Sticky Note") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("Write a reminder...") },
+                    minLines = 3,
+                    maxLines = 6,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    STICKY_NOTE_COLORS.forEach { c ->
+                        val selected = c == colorArgb
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(c))
+                                .border(
+                                    width = if (selected) 2.5.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.2f),
+                                    shape = CircleShape
+                                )
+                                .clickable { colorArgb = c }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(note.copy(text = text, colorArgb = colorArgb)) }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+        }
     )
 }
 
@@ -1623,7 +2131,6 @@ private fun TextAnnotationDialog(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1641,13 +2148,7 @@ private fun TextAnnotationDialog(
                     Spacer(Modifier.weight(1f))
                     Text("${fontSizeSp.roundToInt()}sp", style = MaterialTheme.typography.labelMedium)
                 }
-
-                Slider(
-                    value = fontSizeSp,
-                    onValueChange = { fontSizeSp = it },
-                    valueRange = 12f..36f
-                )
-
+                Slider(value = fontSizeSp, onValueChange = { fontSizeSp = it }, valueRange = 12f..36f)
                 Text("Text Color", style = MaterialTheme.typography.labelSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TEXT_COLORS.forEach { c ->
@@ -1658,15 +2159,14 @@ private fun TextAnnotationDialog(
                                 .clip(CircleShape)
                                 .background(Color(c))
                                 .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.2f),
-                                    shape = CircleShape
+                                    if (selected) 2.5.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.2f),
+                                    CircleShape
                                 )
                                 .clickable { colorArgb = c }
                         )
                     }
                 }
-
                 Text("Highlight", style = MaterialTheme.typography.labelSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TEXT_HIGHLIGHT_COLORS.forEach { c ->
@@ -1678,19 +2178,14 @@ private fun TextAnnotationDialog(
                                 .clip(CircleShape)
                                 .background(if (c != null) Color(c) else Color.White)
                                 .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f),
-                                    shape = CircleShape
+                                    if (selected) 2.5.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f),
+                                    CircleShape
                                 )
                                 .clickable { bgArgb = c }
                         ) {
                             if (c == null) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "No highlight",
-                                    tint = Color.Gray,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                Icon(Icons.Default.Close, contentDescription = "No highlight", tint = Color.Gray, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -1702,18 +2197,12 @@ private fun TextAnnotationDialog(
                 onClick = {
                     onSave(
                         initialAnnotation.copy(
-                            text = text,
-                            fontSizeSp = fontSizeSp,
-                            isBold = isBold,
-                            isItalic = isItalic,
-                            colorArgb = colorArgb,
-                            backgroundArgb = bgArgb
+                            text = text, fontSizeSp = fontSizeSp, isBold = isBold,
+                            isItalic = isItalic, colorArgb = colorArgb, backgroundArgb = bgArgb
                         )
                     )
                 }
-            ) {
-                Text("Save")
-            }
+            ) { Text("Save") }
         },
         dismissButton = {
             if (isExisting) {

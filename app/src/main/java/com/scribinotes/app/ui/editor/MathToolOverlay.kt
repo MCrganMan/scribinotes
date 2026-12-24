@@ -117,6 +117,7 @@ fun MathToolOverlay(
                         if (!isInteriorHit) {
                             return@awaitEachGesture
                         }
+                        down.consume()
 
                         var lastPos = down.position
                         while (true) {

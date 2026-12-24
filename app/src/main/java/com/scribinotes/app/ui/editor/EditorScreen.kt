@@ -9,12 +9,16 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -62,10 +67,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInFull
@@ -75,9 +82,11 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -139,13 +148,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.scribinotes.app.model.AudioRecording
+import com.scribinotes.app.model.CastingBackground
+import com.scribinotes.app.model.CastingMode
 import com.scribinotes.app.model.EraserMode
+import com.scribinotes.app.model.LaserPointerMode
 import com.scribinotes.app.model.LassoDrawMode
 import com.scribinotes.app.model.LassoSelectionOutline
 import com.scribinotes.app.model.MathToolType
 import com.scribinotes.app.model.NotePage
 import com.scribinotes.app.model.Notebook
+import com.scribinotes.app.model.PageElement
 import com.scribinotes.app.model.PageLayoutMode
+import com.scribinotes.app.model.PageStickyNote
 import com.scribinotes.app.model.PaperTemplate
 import com.scribinotes.app.model.PaperTheme
 import com.scribinotes.app.model.PenStyle
@@ -211,7 +225,32 @@ fun EditorScreen(
     selectedTextIds: Set<String> = emptySet(),
     selectedStickerIds: Set<String> = emptySet(),
     selectedPhotoIds: Set<String> = emptySet(),
+    selectedStickyNoteIds: Set<String> = emptySet(),
+    selectedElementIds: Set<String> = emptySet(),
     selectedObject: SelectedObjectRef? = null,
+    laserPointerMode: LaserPointerMode = LaserPointerMode.DOT,
+    laserColorArgb: Long = 0xFFE53935L,
+    zoomWindowEnabled: Boolean = false,
+    showStylusPrompt: Boolean = false,
+    castingEnabled: Boolean = true,
+    castingMode: CastingMode = CastingMode.DEFAULT,
+    castingBackground: CastingBackground = CastingBackground.BLACK,
+    onSetLaserPointerMode: (LaserPointerMode) -> Unit = {},
+    onToggleZoomWindow: () -> Unit = {},
+    onDismissZoomWindow: () -> Unit = {},
+    onStylusDetected: () -> Unit = {},
+    onConfirmStylusPrompt: (Boolean) -> Unit = {},
+    onAddStickyNote: (Long, String) -> Unit = { _, _ -> },
+    onUpdateStickyNote: (PageStickyNote) -> Unit = {},
+    onMoveStickyNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onResizeStickyNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onRotateStickyNote: (String, Float) -> Unit = { _, _ -> },
+    onDeleteStickyNote: (String) -> Unit = {},
+    onAddElement: (String, String, Long) -> Unit = { _, _, _ -> },
+    onMoveElement: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onResizeElement: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onRotateElement: (String, Float) -> Unit = { _, _ -> },
+    onDeleteElement: (String) -> Unit = {},
     hasObjectClipboard: Boolean = false,
     hasClipboard: Boolean,
     lassoPolygon: List<StrokePoint>,
@@ -342,9 +381,12 @@ fun EditorScreen(
         }
     }
 
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var showTabsDialog by remember { mutableStateOf(false) }
     var openConfigTool by remember { mutableStateOf<ToolType?>(null) }
+    var lastConfigTool by remember { mutableStateOf<ToolType?>(null) }
+    if (openConfigTool != null) {
+        lastConfigTool = openConfigTool
+    }
     var showLassoConfig by remember { mutableStateOf(false) }
     var customColorTargetTool by remember { mutableStateOf<ToolType?>(null) }
     var isDraggingToolbar by remember { mutableStateOf(false) }
@@ -356,16 +398,52 @@ fun EditorScreen(
     var scale by remember(notebook.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(notebook.id) { mutableStateOf(Offset.Zero) }
 
+    fun centeredPanForPage(
+        targetPage: NotePage = page,
+        targetScale: Float = scale
+    ): Offset {
+        if (containerSize.width <= 0 || containerSize.height <= 0) return Offset.Zero
+        val scaledW = targetPage.pageWidth * targetScale
+        val scaledH = targetPage.pageHeight * targetScale
+        return Offset(
+            x = (containerSize.width - scaledW) * 0.5f,
+            y = (containerSize.height - scaledH) * 0.5f
+        )
+    }
+
+    var hasCenteredInitial by remember(notebook.id) { mutableStateOf(false) }
+    LaunchedEffect(notebook.id, containerSize) {
+        if (!hasCenteredInitial && containerSize.width > 0 && containerSize.height > 0) {
+            panOffset = centeredPanForPage(page, scale)
+            hasCenteredInitial = true
+        }
+    }
+
     val seamlessThreshold = if (isTablet) 1.2f else 1.0f
-    val effectiveLayoutMode = if (
-        pageLayoutMode == PageLayoutMode.SINGLE &&
+    val showAdjacentPages = pageLayoutMode == PageLayoutMode.SINGLE &&
         seamlessPageContinuation &&
         scale > seamlessThreshold
-    ) {
-        PageLayoutMode.CONTINUOUS
-    } else {
-        pageLayoutMode
-    }
+    val effectiveLayoutMode = pageLayoutMode
+
+    var liveCastingStroke by remember { mutableStateOf<Stroke?>(null) }
+    var liveCastingLaser by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var liveCastingLaserAlpha by remember { mutableFloatStateOf(0f) }
+
+    CastingDisplayHost(
+        enabled = castingEnabled,
+        snapshot = CastingSnapshot(
+            page = page,
+            castingMode = castingMode,
+            castingBackground = castingBackground,
+            phoneScale = scale,
+            phonePanOffset = panOffset,
+            liveStroke = liveCastingStroke,
+            laserPoints = liveCastingLaser,
+            laserMode = laserPointerMode,
+            laserColorArgb = laserColorArgb,
+            laserAlpha = liveCastingLaserAlpha
+        )
+    )
 
     var hudMode by remember { mutableStateOf(BottomHudMode.PAGE_NAV) }
     var hudInteractionTick by remember { mutableIntStateOf(1) }
@@ -457,6 +535,15 @@ fun EditorScreen(
                         showPageNavHud()
                     }
                 }
+        }
+    }
+    LaunchedEffect(pageIndex, effectiveLayoutMode) {
+        if (effectiveLayoutMode == PageLayoutMode.CONTINUOUS &&
+            !listState.isScrollInProgress &&
+            pageIndex in notebook.pages.indices &&
+            listState.firstVisibleItemIndex != pageIndex
+        ) {
+            listState.animateScrollToItem(pageIndex)
         }
     }
 
@@ -618,9 +705,6 @@ fun EditorScreen(
                                 }
                             }
                         }
-                        IconButton(onClick = { showSettingsDialog = true }) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings")
-                        }
                     }
                 )
                 if (!isTablet) {
@@ -663,32 +747,11 @@ fun EditorScreen(
                 modifier = Modifier.fillMaxSize()
             ) { currentMode ->
             if (currentMode == PageLayoutMode.SINGLE) {
-                // Natural slide directions: Next page enters from right; Previous enters from left
-                AnimatedContent(
-                    targetState = pageIndex,
-                    transitionSpec = {
-                        if (targetState > initialState) {
-                            (slideInHorizontally(animationSpec = tween(280)) { fullWidth -> fullWidth / 2 } +
-                                fadeIn(animationSpec = tween(280)))
-                                .togetherWith(
-                                    slideOutHorizontally(animationSpec = tween(280)) { fullWidth -> -fullWidth / 2 } +
-                                        fadeOut(animationSpec = tween(220))
-                                )
-                        } else {
-                            (slideInHorizontally(animationSpec = tween(280)) { fullWidth -> -fullWidth / 2 } +
-                                fadeIn(animationSpec = tween(280)))
-                                .togetherWith(
-                                    slideOutHorizontally(animationSpec = tween(280)) { fullWidth -> fullWidth / 2 } +
-                                        fadeOut(animationSpec = tween(220))
-                                )
-                        }
-                    },
-                    label = "singlePageTransition",
-                    modifier = Modifier.fillMaxSize()
-                ) { animatedIndex ->
-                    val displayPage = notebook.pages.getOrNull(animatedIndex) ?: page
+                if (showAdjacentPages) {
+                    // Persistent NoteCanvas during Seamless Page Continuation so crossing pages
+                    // never cancels the active drag gesture or flashes a slide transition.
                     NoteCanvas(
-                        page = displayPage,
+                        page = page,
                         scale = scale,
                         panOffset = panOffset,
                         onScaleChange = { scale = it },
@@ -696,17 +759,36 @@ fun EditorScreen(
                         onScrollInteracted = showPageNavHud,
                         onZoomInteracted = showZoomHud,
                         isSinglePageMode = true,
-                        isFirstPage = animatedIndex == 0,
-                        isLastPage = animatedIndex == notebook.pages.lastIndex,
+                        prevPage = notebook.pages.getOrNull(pageIndex - 1),
+                        nextPage = notebook.pages.getOrNull(pageIndex + 1),
+                        showAdjacentPages = true,
+                        onCrossToPrevPage = { newPan ->
+                            if (pageIndex > 0) {
+                                panOffset = newPan
+                                showPageNavHud()
+                                onPrevPage()
+                            }
+                        },
+                        onCrossToNextPage = { newPan ->
+                            if (pageIndex < notebook.pages.lastIndex) {
+                                panOffset = newPan
+                                showPageNavHud()
+                                onNextPage()
+                            }
+                        },
+                        isFirstPage = pageIndex == 0,
+                        isLastPage = pageIndex == notebook.pages.lastIndex,
                         onSwipeOffsetChange = { swipeOffsetX = it },
                         onSwipePrevPage = {
-                            if (animatedIndex > 0) {
+                            if (pageIndex > 0) {
+                                panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex - 1) ?: page, scale)
                                 showPageNavHud()
                                 onPrevPage()
                             }
                         },
                         onSwipeNextPage = {
-                            if (animatedIndex < notebook.pages.lastIndex) {
+                            if (pageIndex < notebook.pages.lastIndex) {
+                                panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex + 1) ?: page, scale)
                                 showPageNavHud()
                                 onNextPage()
                             }
@@ -715,6 +797,7 @@ fun EditorScreen(
                         onHoldAddPageTriggered = {
                             holdAddPageProgress = 0f
                             swipeOffsetX = 0f
+                            panOffset = centeredPanForPage(page, scale)
                             showPageNavHud()
                             onAddPage()
                         },
@@ -734,8 +817,8 @@ fun EditorScreen(
                         lassoSelectionOutline = lassoSelectionOutline,
                         selectedLassoOutline = selectedLassoOutline,
                         stylusOnlyMode = stylusOnlyMode,
-                        selectedStrokeIds = if (animatedIndex == pageIndex) selectedStrokeIds else emptySet(),
-                        lassoPolygon = if (animatedIndex == pageIndex) lassoPolygon else emptyList(),
+                        selectedStrokeIds = selectedStrokeIds,
+                        lassoPolygon = lassoPolygon,
                         onAddStroke = onAddStroke,
                         onAddTapeStrip = onAddTapeStrip,
                         onToggleTapeReveal = onToggleTapeReveal,
@@ -759,16 +842,200 @@ fun EditorScreen(
                         onResizeTextAnnotation = onResizeTextAnnotation,
                         onRotateSticker = onRotateSticker,
                         onRotatePhoto = onRotatePhoto,
+                        scrollDirection = scrollDirection,
+                        selectedStickyNoteIds = selectedStickyNoteIds,
+                        selectedElementIds = selectedElementIds,
+                        laserPointerMode = laserPointerMode,
+                        laserColorArgb = laserColorArgb,
+                        zoomWindowEnabled = zoomWindowEnabled,
+                        onDismissZoomWindow = onDismissZoomWindow,
+                        onStylusDetected = onStylusDetected,
+                        onLiveCastingChange = { stroke, pts, alpha ->
+                            liveCastingStroke = stroke
+                            liveCastingLaser = pts
+                            liveCastingLaserAlpha = alpha
+                        },
+                        onUpdateStickyNote = onUpdateStickyNote,
+                        onMoveStickyNote = onMoveStickyNote,
+                        onResizeStickyNote = onResizeStickyNote,
+                        onRotateStickyNote = onRotateStickyNote,
+                        onDeleteStickyNote = onDeleteStickyNote,
+                        onMoveElement = onMoveElement,
+                        onResizeElement = onResizeElement,
+                        onRotateElement = onRotateElement,
+                        onDeleteElement = onDeleteElement,
                         onMoveSticker = onMoveSticker,
                         onResizeSticker = onResizeSticker,
                         onDeleteSticker = onDeleteSticker,
                         onMovePhoto = onMovePhoto,
                         onResizePhoto = onResizePhoto,
                         onDeletePhoto = onDeletePhoto,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { translationX = if (animatedIndex == pageIndex) animatedSwipeOffsetX else 0f }
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    // Natural slide directions along the active scroll axis
+                    AnimatedContent(
+                        targetState = pageIndex,
+                        transitionSpec = {
+                            val forward = targetState > initialState
+                            if (scrollDirection == ScrollDirection.HORIZONTAL) {
+                                val enterX: (Int) -> Int = { w -> if (forward) w / 2 else -w / 2 }
+                                val exitX: (Int) -> Int = { w -> if (forward) -w / 2 else w / 2 }
+                                (slideInHorizontally(animationSpec = tween(280), initialOffsetX = enterX) +
+                                    fadeIn(animationSpec = tween(280)))
+                                    .togetherWith(
+                                        slideOutHorizontally(animationSpec = tween(280), targetOffsetX = exitX) +
+                                            fadeOut(animationSpec = tween(220))
+                                    )
+                            } else {
+                                val enterY: (Int) -> Int = { h -> if (forward) h / 2 else -h / 2 }
+                                val exitY: (Int) -> Int = { h -> if (forward) -h / 2 else h / 2 }
+                                (slideInVertically(animationSpec = tween(280), initialOffsetY = enterY) +
+                                    fadeIn(animationSpec = tween(280)))
+                                    .togetherWith(
+                                        slideOutVertically(animationSpec = tween(280), targetOffsetY = exitY) +
+                                            fadeOut(animationSpec = tween(220))
+                                    )
+                            }
+                        },
+                        label = "singlePageTransition",
+                        modifier = Modifier.fillMaxSize()
+                    ) { animatedIndex ->
+                        val displayPage = notebook.pages.getOrNull(animatedIndex) ?: page
+                        NoteCanvas(
+                            page = displayPage,
+                            scale = scale,
+                            panOffset = panOffset,
+                            onScaleChange = { scale = it },
+                            onPanChange = { panOffset = it },
+                            onScrollInteracted = showPageNavHud,
+                            onZoomInteracted = showZoomHud,
+                            isSinglePageMode = true,
+                            prevPage = notebook.pages.getOrNull(animatedIndex - 1),
+                            nextPage = notebook.pages.getOrNull(animatedIndex + 1),
+                            showAdjacentPages = false,
+                            onCrossToPrevPage = { newPan ->
+                                if (pageIndex > 0) {
+                                    panOffset = newPan
+                                    showPageNavHud()
+                                    onPrevPage()
+                                }
+                            },
+                            onCrossToNextPage = { newPan ->
+                                if (pageIndex < notebook.pages.lastIndex) {
+                                    panOffset = newPan
+                                    showPageNavHud()
+                                    onNextPage()
+                                }
+                            },
+                            isFirstPage = animatedIndex == 0,
+                            isLastPage = animatedIndex == notebook.pages.lastIndex,
+                            onSwipeOffsetChange = { swipeOffsetX = it },
+                            onSwipePrevPage = {
+                                if (pageIndex > 0) {
+                                    panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex - 1) ?: page, scale)
+                                    showPageNavHud()
+                                    onPrevPage()
+                                }
+                            },
+                            onSwipeNextPage = {
+                                if (pageIndex < notebook.pages.lastIndex) {
+                                    panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex + 1) ?: page, scale)
+                                    showPageNavHud()
+                                    onNextPage()
+                                }
+                            },
+                            onHoldAddPageProgress = { holdAddPageProgress = it },
+                            onHoldAddPageTriggered = {
+                                holdAddPageProgress = 0f
+                                swipeOffsetX = 0f
+                                panOffset = centeredPanForPage(page, scale)
+                                showPageNavHud()
+                                onAddPage()
+                            },
+                            activeTool = activeTool,
+                            activeMathTool = activeMathTool,
+                            onDismissMathTool = { onSetActiveMathTool(null) },
+                            penStyle = penStyle,
+                            shapeType = shapeType,
+                            selectedColor = activeColor,
+                            tapeColor = activeTapeColor,
+                            strokeWidth = activeWidth,
+                            eraserMode = eraserMode,
+                            eraserSize = eraserSize,
+                            holdForShapeEnabled = activeHoldForShape,
+                            scribbleToEraseEnabled = activeScribbleToErase,
+                            lassoDrawMode = lassoDrawMode,
+                            lassoSelectionOutline = lassoSelectionOutline,
+                            selectedLassoOutline = selectedLassoOutline,
+                            stylusOnlyMode = stylusOnlyMode,
+                            selectedStrokeIds = if (animatedIndex == pageIndex) selectedStrokeIds else emptySet(),
+                            lassoPolygon = if (animatedIndex == pageIndex) lassoPolygon else emptyList(),
+                            onAddStroke = onAddStroke,
+                            onAddTapeStrip = onAddTapeStrip,
+                            onToggleTapeReveal = onToggleTapeReveal,
+                            onEraseAt = onEraseAt,
+                            onScribbleErase = onScribbleErase,
+                            onLassoPolygonChange = onLassoPolygonChange,
+                            onFinalizeLasso = onFinalizeLasso,
+                            onSnapshotBeforeLassoMove = onSnapshotBeforeLassoMove,
+                            onMoveSelectedStrokes = onMoveSelectedStrokes,
+                            onClearLasso = onClearLasso,
+                            onSaveTextAnnotation = onSaveTextAnnotation,
+                            onDeleteTextAnnotation = onDeleteTextAnnotation,
+                            onMoveTextAnnotation = onMoveTextAnnotation,
+                            selectedTextIds = selectedTextIds,
+                            selectedStickerIds = selectedStickerIds,
+                            selectedPhotoIds = selectedPhotoIds,
+                            selectedObject = selectedObject,
+                            editSelectedTextTick = editSelectedTextTick,
+                            onSelectObject = onSelectObject,
+                            onRotateTextAnnotation = onRotateTextAnnotation,
+                            onResizeTextAnnotation = onResizeTextAnnotation,
+                            onRotateSticker = onRotateSticker,
+                            onRotatePhoto = onRotatePhoto,
+                            scrollDirection = scrollDirection,
+                            selectedStickyNoteIds = selectedStickyNoteIds,
+                            selectedElementIds = selectedElementIds,
+                            laserPointerMode = laserPointerMode,
+                            laserColorArgb = laserColorArgb,
+                            zoomWindowEnabled = zoomWindowEnabled,
+                            onDismissZoomWindow = onDismissZoomWindow,
+                            onStylusDetected = onStylusDetected,
+                            onLiveCastingChange = { stroke, pts, alpha ->
+                                liveCastingStroke = stroke
+                                liveCastingLaser = pts
+                                liveCastingLaserAlpha = alpha
+                            },
+                            onUpdateStickyNote = onUpdateStickyNote,
+                            onMoveStickyNote = onMoveStickyNote,
+                            onResizeStickyNote = onResizeStickyNote,
+                            onRotateStickyNote = onRotateStickyNote,
+                            onDeleteStickyNote = onDeleteStickyNote,
+                            onMoveElement = onMoveElement,
+                            onResizeElement = onResizeElement,
+                            onRotateElement = onRotateElement,
+                            onDeleteElement = onDeleteElement,
+                            onMoveSticker = onMoveSticker,
+                            onResizeSticker = onResizeSticker,
+                            onDeleteSticker = onDeleteSticker,
+                            onMovePhoto = onMovePhoto,
+                            onResizePhoto = onResizePhoto,
+                            onDeletePhoto = onDeletePhoto,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val drag = if (animatedIndex == pageIndex) animatedSwipeOffsetX else 0f
+                                    if (scrollDirection == ScrollDirection.HORIZONTAL) {
+                                        translationX = drag
+                                        translationY = 0f
+                                    } else {
+                                        translationX = 0f
+                                        translationY = drag
+                                    }
+                                }
+                        )
+                    }
                 }
             } else {
                 val pageCardWidthDp = with(density) { (PAGE_WIDTH * scale).toDp() }
@@ -838,6 +1105,28 @@ fun EditorScreen(
                         onResizeTextAnnotation = onResizeTextAnnotation,
                         onRotateSticker = onRotateSticker,
                         onRotatePhoto = onRotatePhoto,
+                        scrollDirection = scrollDirection,
+                        selectedStickyNoteIds = selectedStickyNoteIds,
+                        selectedElementIds = selectedElementIds,
+                        laserPointerMode = laserPointerMode,
+                        laserColorArgb = laserColorArgb,
+                        zoomWindowEnabled = zoomWindowEnabled,
+                        onDismissZoomWindow = onDismissZoomWindow,
+                        onStylusDetected = onStylusDetected,
+                        onLiveCastingChange = { stroke, pts, alpha ->
+                            liveCastingStroke = stroke
+                            liveCastingLaser = pts
+                            liveCastingLaserAlpha = alpha
+                        },
+                        onUpdateStickyNote = onUpdateStickyNote,
+                        onMoveStickyNote = onMoveStickyNote,
+                        onResizeStickyNote = onResizeStickyNote,
+                        onRotateStickyNote = onRotateStickyNote,
+                        onDeleteStickyNote = onDeleteStickyNote,
+                        onMoveElement = onMoveElement,
+                        onResizeElement = onResizeElement,
+                        onRotateElement = onRotateElement,
+                        onDeleteElement = onDeleteElement,
                                     onMoveSticker = onMoveSticker,
                                     onResizeSticker = onResizeSticker,
                                     onDeleteSticker = onDeleteSticker,
@@ -927,6 +1216,28 @@ fun EditorScreen(
                         onResizeTextAnnotation = onResizeTextAnnotation,
                         onRotateSticker = onRotateSticker,
                         onRotatePhoto = onRotatePhoto,
+                        scrollDirection = scrollDirection,
+                        selectedStickyNoteIds = selectedStickyNoteIds,
+                        selectedElementIds = selectedElementIds,
+                        laserPointerMode = laserPointerMode,
+                        laserColorArgb = laserColorArgb,
+                        zoomWindowEnabled = zoomWindowEnabled,
+                        onDismissZoomWindow = onDismissZoomWindow,
+                        onStylusDetected = onStylusDetected,
+                        onLiveCastingChange = { stroke, pts, alpha ->
+                            liveCastingStroke = stroke
+                            liveCastingLaser = pts
+                            liveCastingLaserAlpha = alpha
+                        },
+                        onUpdateStickyNote = onUpdateStickyNote,
+                        onMoveStickyNote = onMoveStickyNote,
+                        onResizeStickyNote = onResizeStickyNote,
+                        onRotateStickyNote = onRotateStickyNote,
+                        onDeleteStickyNote = onDeleteStickyNote,
+                        onMoveElement = onMoveElement,
+                        onResizeElement = onResizeElement,
+                        onRotateElement = onRotateElement,
+                        onDeleteElement = onDeleteElement,
                                     onMoveSticker = onMoveSticker,
                                     onResizeSticker = onResizeSticker,
                                     onDeleteSticker = onDeleteSticker,
@@ -979,7 +1290,9 @@ fun EditorScreen(
             }
 
             // Floating movable 100%-rounded utilities bar (hidden in Lasso mode until something is selected)
-            val totalLassoSelected = selectedStrokeIds.size + selectedTextIds.size + selectedStickerIds.size + selectedPhotoIds.size
+            val totalLassoSelected = selectedStrokeIds.size + selectedTextIds.size +
+                selectedStickerIds.size + selectedPhotoIds.size +
+                selectedStickyNoteIds.size + selectedElementIds.size
             val totalSelectedCount = if (selectedObject != null) 1 else totalLassoSelected
             val showFloatingBar = activeCategory != UtilityCategory.LASSO || totalSelectedCount > 0
             AnimatedVisibility(
@@ -1004,6 +1317,8 @@ fun EditorScreen(
                     customColors = customColors,
                     eraserMode = eraserMode,
                     eraserSize = eraserSize,
+                    laserPointerMode = laserPointerMode,
+                    zoomWindowEnabled = zoomWindowEnabled,
                     holdForShapeEnabled = holdForShapeEnabled,
                     scribbleToEraseEnabled = scribbleToEraseEnabled,
                     hasLassoSelection = totalLassoSelected > 0,
@@ -1012,6 +1327,10 @@ fun EditorScreen(
                     hasObjectClipboard = hasObjectClipboard,
                     hasClipboard = hasClipboard,
                     hasTapeStrips = page.tapeStrips.isNotEmpty(),
+                    onSetLaserPointerMode = onSetLaserPointerMode,
+                    onToggleZoomWindow = onToggleZoomWindow,
+                    onAddStickyNote = onAddStickyNote,
+                    onAddElement = onAddElement,
                     onEditSelectedText = { editSelectedTextTick++ },
                     onDuplicateSelectedObject = onDuplicateSelectedObject,
                     onCopySelectedObject = onCopySelectedObject,
@@ -1058,6 +1377,86 @@ fun EditorScreen(
                     onDeleteSelection = onDeleteSelectedStrokes,
                     onClearSelection = onClearLasso
                 )
+            }
+
+            // Symmetric animated tool configuration popover (exact reverse close animation)
+            val popoverAlignment = when (toolbarPosition) {
+                ToolbarPosition.TOP_LEFT, ToolbarPosition.TOP_CENTER, ToolbarPosition.TOP_RIGHT -> Alignment.TopCenter
+                ToolbarPosition.BOTTOM_LEFT, ToolbarPosition.BOTTOM_CENTER, ToolbarPosition.BOTTOM_RIGHT -> Alignment.BottomCenter
+                ToolbarPosition.CENTER_LEFT, ToolbarPosition.CENTER_RIGHT -> Alignment.Center
+            }
+            val popoverPadding = when (toolbarPosition) {
+                ToolbarPosition.TOP_LEFT, ToolbarPosition.TOP_CENTER, ToolbarPosition.TOP_RIGHT -> PaddingValues(top = 74.dp, start = 16.dp, end = 16.dp)
+                ToolbarPosition.BOTTOM_LEFT, ToolbarPosition.BOTTOM_CENTER, ToolbarPosition.BOTTOM_RIGHT -> PaddingValues(bottom = 74.dp, start = 16.dp, end = 16.dp)
+                ToolbarPosition.CENTER_LEFT, ToolbarPosition.CENTER_RIGHT -> PaddingValues(horizontal = 74.dp, vertical = 16.dp)
+            }
+            AnimatedVisibility(
+                visible = openConfigTool != null,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.88f) + expandVertically(tween(180)),
+                exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.88f) + shrinkVertically(tween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                val configTool = lastConfigTool
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() }
+                        ) { openConfigTool = null }
+                ) {
+                    if (configTool != null) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            tonalElevation = 6.dp,
+                            shadowElevation = 10.dp,
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .align(popoverAlignment)
+                                .padding(popoverPadding)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() }
+                                ) { /* consume clicks inside popover */ }
+                        ) {
+                            ToolConfigPopoverContent(
+                                tool = configTool,
+                                penStyle = penStyle,
+                                shapeType = shapeType,
+                                selectedColor = toolColors[configTool] ?: 0xFF1F2933L,
+                                customColors = customColors,
+                                strokeWidth = toolWidths[configTool] ?: 4f,
+                                eraserMode = eraserMode,
+                                eraserSize = eraserSize,
+                                laserPointerMode = laserPointerMode,
+                                holdForShape = holdForShapeEnabled[configTool] ?: true,
+                                scribbleToErase = scribbleToEraseEnabled[configTool] ?: false,
+                                hasTapeStrips = page.tapeStrips.isNotEmpty(),
+                                onSelectPenStyle = onSelectPenStyle,
+                                onSelectShapeType = onSelectShapeType,
+                                onSelectColor = { color -> onSelectColorForTool(configTool, color) },
+                                onAddCustomColorClick = {
+                                    openConfigTool = null
+                                    customColorTargetTool = configTool
+                                },
+                                onSelectWidth = { width -> onSelectWidthForTool(configTool, width) },
+                                onSetEraserMode = onSetEraserMode,
+                                onSetEraserSize = onSetEraserSize,
+                                onSetLaserPointerMode = onSetLaserPointerMode,
+                                onToggleHoldForShape = { enabled -> onSetHoldForShape(configTool, enabled) },
+                                onToggleScribbleToErase = { enabled -> onSetScribbleToErase(configTool, enabled) },
+                                onToggleAllTapeReveal = {
+                                    onToggleAllTapeReveal()
+                                    openConfigTool = null
+                                },
+                                onClearAllTape = {
+                                    onClearAllTape()
+                                    openConfigTool = null
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             // Floating Audio Recording Panel
@@ -1148,7 +1547,7 @@ fun EditorScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         scale = 1f
-                                        panOffset = Offset.Zero
+                                        panOffset = centeredPanForPage(page, 1f)
                                         showZoomHud()
                                     }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1169,6 +1568,8 @@ fun EditorScreen(
                                 onClick = {
                                     if (pageLayoutMode == PageLayoutMode.CONTINUOUS && pageIndex > 0) {
                                         scope.launch { listState.animateScrollToItem(pageIndex - 1) }
+                                    } else if (!showAdjacentPages) {
+                                        panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex - 1) ?: page, scale)
                                     }
                                     onPrevPage()
                                     showPageNavHud()
@@ -1192,6 +1593,8 @@ fun EditorScreen(
                                 onClick = {
                                     if (pageLayoutMode == PageLayoutMode.CONTINUOUS && pageIndex < notebook.pages.lastIndex) {
                                         scope.launch { listState.animateScrollToItem(pageIndex + 1) }
+                                    } else if (!showAdjacentPages) {
+                                        panOffset = centeredPanForPage(notebook.pages.getOrNull(pageIndex + 1) ?: page, scale)
                                     }
                                     onNextPage()
                                     showPageNavHud()
@@ -1273,29 +1676,25 @@ fun EditorScreen(
         )
     }
 
-    if (showSettingsDialog) {
-        EditorSettingsDialog(
-            scrollDirection = scrollDirection,
-            pageLayoutMode = pageLayoutMode,
-            seamlessPageContinuation = seamlessPageContinuation,
-            appColorPalette = appColorPalette,
-            appThemeMode = appThemeMode,
-            onSelectAppColorPalette = onSelectAppColorPalette,
-            onSelectAppThemeMode = onSelectAppThemeMode,
-            toolbarPosition = toolbarPosition,
-            currentTemplate = page.template,
-            currentTheme = page.paperTheme,
-            onSetScrollDirection = onSetScrollDirection,
-            onSetPageLayoutMode = onSetPageLayoutMode,
-            onSetSeamlessPageContinuation = onSetSeamlessPageContinuation,
-            onSetToolbarPosition = onSetToolbarPosition,
-            onUpdateTemplate = onUpdateTemplate,
-            onUpdateTheme = onUpdateTheme,
-            onExportPdf = {
-                showSettingsDialog = false
-                onExportPdf()
+    if (showStylusPrompt) {
+        AlertDialog(
+            onDismissRequest = { onConfirmStylusPrompt(false) },
+            title = { Text("Stylus Detected") },
+            text = {
+                Text(
+                    "Enable Stylus-Only Mode for palm rejection? When enabled, your stylus writes and draws while fingers smoothly pan and zoom the page. You can change this anytime in Settings."
+                )
             },
-            onDismiss = { showSettingsDialog = false }
+            confirmButton = {
+                TextButton(onClick = { onConfirmStylusPrompt(true) }) {
+                    Text("Enable Stylus-Only")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onConfirmStylusPrompt(false) }) {
+                    Text("Keep Finger + Stylus")
+                }
+            }
         )
     }
 
@@ -1392,6 +1791,8 @@ private fun FloatingUtilitiesBar(
     customColors: List<Long>,
     eraserMode: EraserMode,
     eraserSize: Float,
+    laserPointerMode: LaserPointerMode = LaserPointerMode.TRAIL,
+    zoomWindowEnabled: Boolean = false,
     holdForShapeEnabled: Map<ToolType, Boolean>,
     scribbleToEraseEnabled: Map<ToolType, Boolean>,
     hasLassoSelection: Boolean,
@@ -1400,6 +1801,10 @@ private fun FloatingUtilitiesBar(
     hasObjectClipboard: Boolean = false,
     hasClipboard: Boolean,
     hasTapeStrips: Boolean,
+    onSetLaserPointerMode: (LaserPointerMode) -> Unit = {},
+    onToggleZoomWindow: () -> Unit = {},
+    onAddStickyNote: (Long, String) -> Unit = { _, _ -> },
+    onAddElement: (String, String, Long) -> Unit = { _, _, _ -> },
     onEditSelectedText: () -> Unit = {},
     onDuplicateSelectedObject: () -> Unit = {},
     onCopySelectedObject: () -> Unit = {},
@@ -1440,6 +1845,7 @@ private fun FloatingUtilitiesBar(
     var resizeMenuExpanded by remember { mutableStateOf(false) }
     var mathMenuExpanded by remember { mutableStateOf(false) }
     var stickerMenuExpanded by remember { mutableStateOf(false) }
+    var elementsMenuExpanded by remember { mutableStateOf(false) }
 
     val dragHandleModifier = Modifier
         .size(width = if (isVertical) 32.dp else 24.dp, height = if (isVertical) 24.dp else 32.dp)
@@ -1503,9 +1909,9 @@ private fun FloatingUtilitiesBar(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
-            if (selectedObject.type == SelectedObjectType.TEXT) {
+            if (selectedObject.type == SelectedObjectType.TEXT || selectedObject.type == SelectedObjectType.STICKY_NOTE) {
                 IconButton(onClick = onEditSelectedText, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit text", modifier = Modifier.size(19.dp))
+                    Icon(Icons.Default.Edit, contentDescription = "Edit", modifier = Modifier.size(19.dp))
                 }
             }
             IconButton(onClick = onDuplicateSelectedObject, modifier = Modifier.size(38.dp)) {
@@ -1637,7 +2043,8 @@ private fun FloatingUtilitiesBar(
                     Triple(ToolType.PENCIL, PencilIcon, "Pencil"),
                     Triple(ToolType.HIGHLIGHTER, HighlighterIcon, "Highlighter"),
                     Triple(ToolType.SHAPE, Icons.Default.Category, "Shape"),
-                    Triple(ToolType.ERASER, EraserIcon, "Eraser")
+                    Triple(ToolType.ERASER, EraserIcon, "Eraser"),
+                    Triple(ToolType.LASER, Icons.Default.Flare, "Laser")
                 )
                 UtilityCategory.TOOLS -> listOf(
                     Triple(ToolType.TEXT, Icons.Default.TextFields, "Text"),
@@ -1665,44 +2072,6 @@ private fun FloatingUtilitiesBar(
                             tint = if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = openConfigTool == tool,
-                        onDismissRequest = onDismissConfig,
-                        shape = RoundedCornerShape(20.dp),
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        ToolConfigPopoverContent(
-                            tool = tool,
-                            penStyle = penStyle,
-                            shapeType = shapeType,
-                            selectedColor = toolColors[tool] ?: 0xFF1F2933L,
-                            customColors = customColors,
-                            strokeWidth = toolWidths[tool] ?: 4f,
-                            eraserMode = eraserMode,
-                            eraserSize = eraserSize,
-                            holdForShape = holdForShapeEnabled[tool] ?: true,
-                            scribbleToErase = scribbleToEraseEnabled[tool] ?: false,
-                            hasTapeStrips = hasTapeStrips,
-                            onSelectPenStyle = onSelectPenStyle,
-                            onSelectShapeType = onSelectShapeType,
-                            onSelectColor = { color -> onSelectColorForTool(tool, color) },
-                            onAddCustomColorClick = { onOpenCustomColorPicker(tool) },
-                            onSelectWidth = { width -> onSelectWidthForTool(tool, width) },
-                            onSetEraserMode = onSetEraserMode,
-                            onSetEraserSize = onSetEraserSize,
-                            onToggleHoldForShape = { enabled -> onSetHoldForShape(tool, enabled) },
-                            onToggleScribbleToErase = { enabled -> onSetScribbleToErase(tool, enabled) },
-                            onToggleAllTapeReveal = {
-                                onToggleAllTapeReveal()
-                                onDismissConfig()
-                            },
-                            onClearAllTape = {
-                                onClearAllTape()
-                                onDismissConfig()
-                            }
                         )
                     }
                 }
@@ -1858,6 +2227,103 @@ private fun FloatingUtilitiesBar(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+
+                // Elements preset picker button (ZERO LazyRow/LazyColumn inside DropdownMenu!)
+                Box {
+                    IconButton(
+                        onClick = { elementsMenuExpanded = true },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Widgets,
+                            contentDescription = "Elements",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = elementsMenuExpanded,
+                        onDismissRequest = { elementsMenuExpanded = false },
+                        shape = RoundedCornerShape(20.dp),
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .width(220.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Elements", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            val presets = listOf(
+                                Triple("Callout", "callout", 0xFFE8F1FFL),
+                                Triple("Banner", "banner", 0xFFFFF3CDL),
+                                Triple("Pill", "pill", 0xFFE6F4EAL),
+                                Triple("Note Box", "box", 0xFFFCE8E6L)
+                            )
+                            presets.chunked(2).forEach { rowItems ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    rowItems.forEach { (label, kind, color) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = Color(color),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clickable {
+                                                    onAddElement(kind, label, color)
+                                                    elementsMenuExpanded = false
+                                                }
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color(0xFF1F2933)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sticky Note button
+                IconButton(
+                    onClick = { onAddStickyNote(0xFFFFF3B0L, "Note") },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.StickyNote2,
+                        contentDescription = "Add Sticky Note",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Zoom Window toggle button
+                IconButton(
+                    onClick = onToggleZoomWindow,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (zoomWindowEnabled) MaterialTheme.colorScheme.primaryContainer
+                            else Color.Transparent
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CropFree,
+                        contentDescription = "Zoom Window",
+                        tint = if (zoomWindowEnabled) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             if (activeCategory == UtilityCategory.TOOLS && hasClipboard) {
@@ -1946,6 +2412,7 @@ private fun ToolConfigPopoverContent(
     strokeWidth: Float,
     eraserMode: EraserMode,
     eraserSize: Float,
+    laserPointerMode: LaserPointerMode = LaserPointerMode.TRAIL,
     holdForShape: Boolean,
     scribbleToErase: Boolean,
     hasTapeStrips: Boolean,
@@ -1956,6 +2423,7 @@ private fun ToolConfigPopoverContent(
     onSelectWidth: (Float) -> Unit,
     onSetEraserMode: (EraserMode) -> Unit,
     onSetEraserSize: (Float) -> Unit,
+    onSetLaserPointerMode: (LaserPointerMode) -> Unit = {},
     onToggleHoldForShape: (Boolean) -> Unit,
     onToggleScribbleToErase: (Boolean) -> Unit,
     onToggleAllTapeReveal: () -> Unit,
@@ -1976,6 +2444,7 @@ private fun ToolConfigPopoverContent(
             ToolType.TAPE -> "Removable Tape"
             ToolType.TEXT -> "Text Settings"
             ToolType.ERASER -> "Eraser Settings"
+            ToolType.LASER -> "Laser Pointer"
             ToolType.LASSO -> "Lasso"
         }
         Text(
@@ -2170,6 +2639,34 @@ private fun ToolConfigPopoverContent(
                         modifier = Modifier.width(24.dp)
                     )
                 }
+            }
+            ToolType.LASER -> {
+                Text(
+                    text = "Pointer fades out 0.5s after you stop drawing.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = laserPointerMode == LaserPointerMode.DOT,
+                        onClick = { onSetLaserPointerMode(LaserPointerMode.DOT) },
+                        shape = RoundedCornerShape(14.dp),
+                        label = { Text("Dot", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = laserPointerMode == LaserPointerMode.TRAIL,
+                        onClick = { onSetLaserPointerMode(LaserPointerMode.TRAIL) },
+                        shape = RoundedCornerShape(14.dp),
+                        label = { Text("Writing", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+                val laserColors = listOf(0xFFE53935L, 0xFF1E88E5L, 0xFF43A047L, 0xFFFB8C00L, 0xFF8E24AAL)
+                ColorPaletteGrid(
+                    palette = laserColors + customColors,
+                    selectedColor = selectedColor,
+                    onSelectColor = onSelectColor,
+                    onAddCustomClick = onAddCustomColorClick
+                )
             }
             ToolType.LASSO -> Unit
         }
