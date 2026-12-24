@@ -52,7 +52,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -94,35 +93,46 @@ fun CastingDisplayHost(
     snapshot: CastingSnapshot
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     val displayManager = remember(context) {
-        context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
     }
 
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var externalDisplay by remember {
-        mutableStateOf(displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull())
+        mutableStateOf(
+            runCatching {
+                displayManager?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.firstOrNull()
+            }.getOrNull()
+        )
     }
     val snapshotState = remember { mutableStateOf(snapshot) }
     snapshotState.value = snapshot
 
     DisposableEffect(displayManager) {
+        val dm = displayManager ?: return@DisposableEffect onDispose {}
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) {
-                externalDisplay = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                externalDisplay = runCatching {
+                    dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                }.getOrNull()
             }
             override fun onDisplayRemoved(displayId: Int) {
-                externalDisplay = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                externalDisplay = runCatching {
+                    dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                }.getOrNull()
             }
             override fun onDisplayChanged(displayId: Int) {
-                externalDisplay = displayManager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                externalDisplay = runCatching {
+                    dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION).firstOrNull()
+                }.getOrNull()
             }
         }
-        displayManager.registerDisplayListener(listener, null)
-        onDispose { displayManager.unregisterDisplayListener(listener) }
+        runCatching { dm.registerDisplayListener(listener, null) }
+        onDispose { runCatching { dm.unregisterDisplayListener(listener) } }
     }
 
     DisposableEffect(lifecycleOwner) {

@@ -7,7 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -451,7 +454,11 @@ fun EditorScreen(
     var swipeOffsetX by remember { mutableFloatStateOf(0f) }
     val animatedSwipeOffsetX by animateFloatAsState(
         targetValue = swipeOffsetX,
-        animationSpec = tween(durationMillis = if (swipeOffsetX == 0f) 180 else 1),
+        animationSpec = if (swipeOffsetX == 0f) {
+            spring(dampingRatio = 0.85f, stiffness = 420f)
+        } else {
+            snap()
+        },
         label = "swipeOffsetX"
     )
     var holdAddPageProgress by remember { mutableFloatStateOf(0f) }
@@ -878,23 +885,26 @@ fun EditorScreen(
                         targetState = pageIndex,
                         transitionSpec = {
                             val forward = targetState > initialState
+                            val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(260, easing = FastOutSlowInEasing)
+                            val fadeInSpec = tween<Float>(240, easing = FastOutSlowInEasing)
+                            val fadeOutSpec = tween<Float>(180, easing = FastOutSlowInEasing)
                             if (scrollDirection == ScrollDirection.HORIZONTAL) {
                                 val enterX: (Int) -> Int = { w -> if (forward) w / 2 else -w / 2 }
                                 val exitX: (Int) -> Int = { w -> if (forward) -w / 2 else w / 2 }
-                                (slideInHorizontally(animationSpec = tween(280), initialOffsetX = enterX) +
-                                    fadeIn(animationSpec = tween(280)))
+                                (slideInHorizontally(animationSpec = slideSpec, initialOffsetX = enterX) +
+                                    fadeIn(animationSpec = fadeInSpec))
                                     .togetherWith(
-                                        slideOutHorizontally(animationSpec = tween(280), targetOffsetX = exitX) +
-                                            fadeOut(animationSpec = tween(220))
+                                        slideOutHorizontally(animationSpec = slideSpec, targetOffsetX = exitX) +
+                                            fadeOut(animationSpec = fadeOutSpec)
                                     )
                             } else {
                                 val enterY: (Int) -> Int = { h -> if (forward) h / 2 else -h / 2 }
                                 val exitY: (Int) -> Int = { h -> if (forward) -h / 2 else h / 2 }
-                                (slideInVertically(animationSpec = tween(280), initialOffsetY = enterY) +
-                                    fadeIn(animationSpec = tween(280)))
+                                (slideInVertically(animationSpec = slideSpec, initialOffsetY = enterY) +
+                                    fadeIn(animationSpec = fadeInSpec))
                                     .togetherWith(
-                                        slideOutVertically(animationSpec = tween(280), targetOffsetY = exitY) +
-                                            fadeOut(animationSpec = tween(220))
+                                        slideOutVertically(animationSpec = slideSpec, targetOffsetY = exitY) +
+                                            fadeOut(animationSpec = fadeOutSpec)
                                     )
                             }
                         },

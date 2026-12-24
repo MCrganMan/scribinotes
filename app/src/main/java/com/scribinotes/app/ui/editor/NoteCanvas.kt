@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +124,8 @@ const val PAGE_GAP = 40f
 private const val ZOOM_ENGAGE_DEADZONE = 0.12f
 private const val SWIPE_ENGAGE_PX = 18f
 private const val SWIPE_COMMIT_PX = 72f
+private const val SWIPE_FLICK_VELOCITY_PX = 650f
+private const val SWIPE_FLICK_MIN_PX = 28f
 private const val HOLD_ADD_THRESHOLD_PX = 100f
 private const val HOLD_ADD_DURATION_MS = 2500L
 private const val HOLD_ADD_TICK_MS = 50L
@@ -411,7 +414,8 @@ fun NoteCanvas(
             val stride = (pw + PAGE_GAP) * s
             val centerInPageX = (viewportW * 0.5f - candidatePan.x) / s
             if (centerInPageX < -PAGE_GAP * 0.5f && currentPrevPage != null) {
-                val shifted = Offset(candidatePan.x - stride, candidatePan.y)
+                val prevStride = ((currentPrevPage?.pageWidth ?: pw) + PAGE_GAP) * s
+                val shifted = Offset(candidatePan.x - prevStride, candidatePan.y)
                 currentOnCrossToPrevPage(shifted)
                 return shifted
             } else if (centerInPageX > pw + PAGE_GAP * 0.5f && currentNextPage != null) {
@@ -423,7 +427,8 @@ fun NoteCanvas(
             val stride = (ph + PAGE_GAP) * s
             val centerInPageY = (viewportH * 0.5f - candidatePan.y) / s
             if (centerInPageY < -PAGE_GAP * 0.5f && currentPrevPage != null) {
-                val shifted = Offset(candidatePan.x, candidatePan.y - stride)
+                val prevStride = ((currentPrevPage?.pageHeight ?: ph) + PAGE_GAP) * s
+                val shifted = Offset(candidatePan.x, candidatePan.y - prevStride)
                 currentOnCrossToPrevPage(shifted)
                 return shifted
             } else if (centerInPageY > ph + PAGE_GAP * 0.5f && currentNextPage != null) {
@@ -463,6 +468,7 @@ fun NoteCanvas(
                     var holdAddTriggered = false
                     var holdSnapJob: Job? = null
                     var snappedToShape = false
+                    val velocityTracker = VelocityTracker()
 
                     fun cancelHoldAdd() {
                         holdAddJob?.cancel()
@@ -496,7 +502,10 @@ fun NoteCanvas(
                         }
                     }
 
-                    fun applyPageSwipe(axisDelta: Float) {
+                    fun applyPageSwipe(axisDelta: Float, eventTimeMs: Long = 0L, eventPos: Offset = Offset.Zero) {
+                        if (eventTimeMs > 0L) {
+                            velocityTracker.addPosition(eventTimeMs, eventPos)
+                        }
                         val damped = when {
                             axisDelta < 0f && currentIsLastPage -> axisDelta * 0.35f
                             axisDelta > 0f && currentIsFirstPage -> axisDelta * 0.35f
@@ -509,12 +518,19 @@ fun NoteCanvas(
 
                     fun finishPageSwipe(axisDelta: Float) {
                         val wasTriggered = holdAddTriggered
+                        val velocity = velocityTracker.calculateVelocity()
+                        velocityTracker.resetTracking()
+                        val axisVelocity = if (currentScrollDir == ScrollDirection.HORIZONTAL) velocity.x else velocity.y
                         cancelHoldAdd()
                         currentOnSwipeOffsetChange(0f)
                         if (!wasTriggered) {
+                            val commitNext = (axisDelta < -SWIPE_COMMIT_PX) ||
+                                (axisVelocity <= -SWIPE_FLICK_VELOCITY_PX && axisDelta <= -SWIPE_FLICK_MIN_PX)
+                            val commitPrev = (axisDelta > SWIPE_COMMIT_PX) ||
+                                (axisVelocity >= SWIPE_FLICK_VELOCITY_PX && axisDelta >= SWIPE_FLICK_MIN_PX)
                             when {
-                                axisDelta < -SWIPE_COMMIT_PX && !currentIsLastPage -> currentOnSwipeNextPage()
-                                axisDelta > SWIPE_COMMIT_PX && !currentIsFirstPage -> currentOnSwipePrevPage()
+                                commitNext && !currentIsLastPage -> currentOnSwipeNextPage()
+                                commitPrev && !currentIsFirstPage -> currentOnSwipePrevPage()
                             }
                         }
                     }
@@ -583,7 +599,8 @@ fun NoteCanvas(
                                             swipeCross += cross
                                             if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
                                                 swipingPage = true
-                                                applyPageSwipe(swipeAxis)
+                                                val p = pressed.first()
+                                                applyPageSwipe(swipeAxis, p.uptimeMillis, p.position)
                                             } else {
                                                 localPan += panChange
                                                 currentOnPanChange(localPan)
@@ -617,7 +634,8 @@ fun NoteCanvas(
                                         swipeCross += cross
                                         if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
                                             swipingPage = true
-                                            applyPageSwipe(swipeAxis)
+                                            val p = pressed.first()
+                                            applyPageSwipe(swipeAxis, p.uptimeMillis, p.position)
                                         } else if (delta != Offset.Zero) {
                                             localPan += delta
                                             currentOnPanChange(localPan)
@@ -858,7 +876,8 @@ fun NoteCanvas(
                                         swipeCross += cross
                                         if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
                                             swipingPage = true
-                                            applyPageSwipe(swipeAxis)
+                                            val p = pressed.first()
+                                            applyPageSwipe(swipeAxis, p.uptimeMillis, p.position)
                                         } else {
                                             localPan += panChange
                                             currentOnPanChange(localPan)
@@ -968,7 +987,7 @@ fun NoteCanvas(
                                             swipeCross += cross
                                             if (swipingPage || (abs(swipeAxis) > SWIPE_ENGAGE_PX && abs(swipeAxis) > abs(swipeCross) * 0.8f)) {
                                                 swipingPage = true
-                                                applyPageSwipe(swipeAxis)
+                                                applyPageSwipe(swipeAxis, change.uptimeMillis, change.position)
                                             } else if (delta != Offset.Zero) {
                                                 localPan += delta
                                                 currentOnPanChange(localPan)

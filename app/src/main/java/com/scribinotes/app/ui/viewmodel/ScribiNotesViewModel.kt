@@ -424,7 +424,14 @@ class ScribiNotesViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun openNotebook(id: String) {
-        val notebook = _notebooks.value.find { it.id == id } ?: return
+        val raw = _notebooks.value.find { it.id == id } ?: return
+        val notebook = if (raw.pages.isEmpty()) {
+            val fixed = raw.copy(pages = listOf(NotePage(pageWidth = raw.paperSize.widthPx, pageHeight = raw.paperSize.heightPx)))
+            _notebooks.value = repository.upsert(_notebooks.value, fixed)
+            fixed
+        } else {
+            raw
+        }
         if (id !in _openTabIds.value) {
             _openTabIds.value = _openTabIds.value + id
         }
@@ -436,7 +443,14 @@ class ScribiNotesViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun switchTab(id: String) {
-        val notebook = _notebooks.value.find { it.id == id } ?: return
+        val raw = _notebooks.value.find { it.id == id } ?: return
+        val notebook = if (raw.pages.isEmpty()) {
+            val fixed = raw.copy(pages = listOf(NotePage(pageWidth = raw.paperSize.widthPx, pageHeight = raw.paperSize.heightPx)))
+            _notebooks.value = repository.upsert(_notebooks.value, fixed)
+            fixed
+        } else {
+            raw
+        }
         if (id !in _openTabIds.value) {
             _openTabIds.value = _openTabIds.value + id
         }
